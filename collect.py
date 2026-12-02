@@ -107,13 +107,20 @@ def match_name(s):
 def reference_team(s):
     return any(t in compact(s) for t in ("学生連合","学連選抜","学生選抜"))
 
+# Specific unmatched source spellings confirmed in the processed official entry data.
+HISTORICAL_ALIASES = {
+    (2020,"東京国際大学",1,"ビンセント"): "イエゴン ヴィンセント キベット",
+    (2023,"大東文化大学",2,"ワンジル"): "ピータ―・ワンジル",
+    (2024,"大東文化大学",3,"ワンジル"): "ピータ― ワンジル",
+}
+
 def resolve_entry(name, team, year, grade, index):
     if reference_team(team) or grade is None: return None, "reference_or_unknown_grade"
     candidates = index.get((year,match_name(team),grade), [])
     exact = [x for x in candidates if compact(x["name"]) == compact(name)]
     if len(exact)==1: return exact[0]["athlete_id"], "exact"
     if len(exact)>1: return None, "ambiguous"
-    lookup = FOREIGN_ALIASES.get((match_name(team),compact(name)),name)
+    lookup = HISTORICAL_ALIASES.get((year,match_name(team),grade,compact(name)), FOREIGN_ALIASES.get((match_name(team),compact(name)),name))
     matches = [x for x in candidates if match_name(x["name"]) == match_name(lookup)]
     if len(matches)>1: return None, "ambiguous"
     # For allowlisted abbreviations, consider both full-name orders and
