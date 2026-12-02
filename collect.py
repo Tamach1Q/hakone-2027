@@ -85,8 +85,19 @@ def entry_rows(path, year):
                     name=norm(row[ni]); grade=rank(row[gi])
                     if not name or grade not in (1,2,3,4,5,6): continue
                     pbs={d:seconds(row[j],d) if j is not None else None for d,j in ti.items()}
+                    if year <= 2023:
+                        # Old PDF has a merged 5000/10000 header and a separate star column.
+                        # The final two populated record columns precede the half marathon.
+                        if ti["half"] is not None:
+                            hi_time=ti["half"]
+                            for raw in row[max(gi+1,hi_time-3):hi_time]:
+                                cleaned=norm(raw).replace("★","").replace("*","").strip()
+                                for event in ("5000","10000"):
+                                    value=seconds(cleaned,event)
+                                    if value is not None: pbs[event]=value
+                        pbs["half"]=seconds(row[ti["half"]],"half") if ti["half"] is not None else None
                     # Earlier forms may label 5000m as a substitute inside the 10000m field.
-                    if ti["10000"] is not None and "*" in norm(row[ti["10000"]]):
+                    if ti["10000"] is not None and any(x in norm(row[ti["10000"]]) for x in ("*","★")):
                         pbs["10000"]=None
                     yield dict(year=year,team=team,name=name,grade=grade,high_school=norm(row[hi]) if hi is not None else "",entry_status="official_entry",snapshot_date="",source_url=ENTRY_URLS[year],source_page=page.page_number,**{f"pb_{d}_sec":v for d,v in pbs.items()})
 
@@ -205,7 +216,18 @@ def build():
     save("race_results.csv",result_out,["athlete_id","race","year","section","race_date","event","team","name","grade","time_sec","rank","status","source_url"])
     save("races.csv",races.values(),["race","year","section","race_date","event"])
     report["counts"]={"athletes":len(athletes),"entries":len(entry_out),"pbs":len(pbs),"results":len(result_out)}
-    report["complete"]=not report["missing"] and not report["errors"]
+    # File presence alone does not prove dataset completeness.
+    coverage={}
+    for y in range(2020,2027):
+        teams={}
+        for x in result_out:
+            if x["race"]=="hakone" and int(x["year"])==y:
+                teams.setdefault(x["team"],set()).add(int(x["section"]))
+        official={t:s for t,s in teams.items() if "学生連合" not in t and "学連選抜" not in t}
+        coverage[str(y)]={"teams":len(official),"complete_teams":sum(s==set(range(1,11)) for s in official.values()),"expected_teams":23 if y==2024 else 20}
+    report["hakone_coverage"]=coverage
+    report["complete"]=False # Phase 2 per-year coverage and source snapshots still need manual validation.
+    report["input_files_ok"]=not report["missing"] and not report["errors"]
     OUT.mkdir(parents=True,exist_ok=True)
     (OUT/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print(json.dumps(report,ensure_ascii=False,indent=2))
