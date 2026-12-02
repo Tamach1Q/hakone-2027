@@ -58,6 +58,37 @@ def key(name, team, year, grade):
     cohort = year - grade if grade else str(year)+"-unknown"
     return hashlib.sha256(f"{compact(name)}|{compact(team)}|{cohort}".encode()).hexdigest()[:20]
 
+# Narrow orthographic equivalences observed in the official result/entry sources.
+# Apply only as a candidate lookup within team, year and grade; never merge
+# ambiguous candidates or overwrite the original spelling.
+NAME_VARIANTS = str.maketrans({"𠮷":"吉","髙":"高","﨑":"崎","濱":"浜","濵":"浜",
+                              "澤":"沢","國":"国","廣":"広","齊":"斉","齋":"斉","斎":"斉",
+                              "邊":"辺","邉":"辺","學":"学"})
+FOREIGN_ALIASES = {
+    ("日本大学","キップケメイ"): "シャドラックキップケメイ",
+    ("城西大学","キムタイ"): "キムタイヴィクター",
+    ("山梨学院大学","キピエゴ"): "ブライアンキピエゴ",
+    ("創価大学","ムチーニ"): "スティーブンムチーニ",
+    ("東京国際大学","エティーリ"): "リチャードエティーリ",
+}
+
+def match_name(s):
+    return compact(s).translate(NAME_VARIANTS).replace("・","")
+
+def reference_team(s):
+    return any(t in compact(s) for t in ("学生連合","学連選抜","学生選抜"))
+
+def resolve_entry(name, team, year, grade, index):
+    if reference_team(team) or grade is None: return None, "reference_or_unknown_grade"
+    candidates = index.get((year,match_name(team),grade), [])
+    exact = [x for x in candidates if compact(x["name"]) == compact(name)]
+    if len(exact)==1: return exact[0]["athlete_id"], "exact"
+    if len(exact)>1: return None, "ambiguous"
+    lookup = FOREIGN_ALIASES.get((match_name(team),compact(name)),name)
+    matches = [x for x in candidates if match_name(x["name"]) == match_name(lookup)]
+    if len(matches)==1: return matches[0]["athlete_id"], "alias" if lookup!=name else "orthographic"
+    return None, "ambiguous" if len(matches)>1 else "unmatched"
+
 def entry_rows(path, year):
     import pdfplumber
     with pdfplumber.open(path) as pdf:
@@ -179,6 +210,8 @@ def build():
             else: report["missing"].append(str(p.relative_to(ROOT)))
     athletes={}; seasons={}; pbs=[]; entry_out=[]; result_out=[]; races={}
     seen=set()
+    entry_index={}
+    join_report=[]
     for typ,rows in (("entry",entries),("result",results)):
         for row in rows:
             try:
@@ -188,13 +221,18 @@ def build():
                 season=y if race=="hakone" else y+1
                 if not name or not team or not row.get("source_url","").startswith("https://"): raise ValueError("missing identity or source")
                 aid=key(name,team,season,g)
+                if typ=="result" and race=="hakone":
+                    resolved,method=resolve_entry(name,team,y,g,entry_index)
+                    if resolved: aid=resolved
+                    join_report.append(dict(year=y,team=team,name=name,grade=g,section=row.get("section"),method=method,athlete_id=aid))
                 athletes.setdefault(aid,dict(athlete_id=aid,name=name,high_school=row.get("high_school","")))
-                seasons[(aid,season)]=dict(athlete_id=aid,year=season,team=team,grade=g)
+                seasons.setdefault((aid,season),dict(athlete_id=aid,year=season,team=team,grade=g))
                 if typ=="entry":
                     ident=(aid,y,row.get("snapshot_date",""),row.get("entry_status"))
                     if ident in seen: raise ValueError("duplicate entry")
                     seen.add(ident)
                     entry_out.append(dict(row,athlete_id=aid,race="hakone"))
+                    entry_index.setdefault((y,match_name(team),g),[]).append(dict(name=name,athlete_id=aid))
                     for event in ("5000","10000","half"):
                         value=row.get(f"pb_{event}_sec")
                         if value not in (None,""):
@@ -215,6 +253,7 @@ def build():
     save("entries.csv",entry_out,["athlete_id","race","year","team","name","grade","entry_status","snapshot_date","source_url","source_page"])
     save("race_results.csv",result_out,["athlete_id","race","year","section","race_date","event","team","name","grade","time_sec","rank","status","source_url"])
     save("races.csv",races.values(),["race","year","section","race_date","event"])
+    save("hakone_join_audit.csv",join_report,["year","team","name","grade","section","method","athlete_id"])
     report["counts"]={"athletes":len(athletes),"entries":len(entry_out),"pbs":len(pbs),"results":len(result_out)}
     # File presence alone does not prove dataset completeness.
     coverage={}
@@ -223,7 +262,7 @@ def build():
         for x in result_out:
             if x["race"]=="hakone" and int(x["year"])==y:
                 teams.setdefault(x["team"],set()).add(int(x["section"]))
-        official={t:s for t,s in teams.items() if "学生連合" not in t and "学連選抜" not in t}
+        official={t:s for t,s in teams.items() if not reference_team(t)}
         coverage[str(y)]={"teams":len(official),"complete_teams":sum(s==set(range(1,11)) for s in official.values()),"expected_teams":23 if y==2024 else 20}
     report["hakone_coverage"]=coverage
     report["complete"]=False # Phase 2 per-year coverage and source snapshots still need manual validation.
@@ -248,6 +287,13 @@ def selftest():
     assert seconds(" : . ","10000") is None
     assert seconds("14:10.05","10000") is None
     assert key("山田 太郎","A大学",2026,2)==key("山田太郎","A大学",2027,3)
+    idx={(2026,"大東文化大学",2):[{"name":"大濱 逞真","athlete_id":"a"}],
+         (2026,"城西大学",4):[{"name":"キムタイ ヴィクター","athlete_id":"b"}]}
+    assert resolve_entry("大浜 逞真","大東文化大学",2026,2,idx)==("a","orthographic")
+    assert resolve_entry("キムタイ","城西大学",2026,4,idx)==("b","alias")
+    assert resolve_entry("大浜 逞真","大東文化大学",2026,3,idx)[0] is None
+    idx[(2026,"大東文化大学",2)].append({"name":"大濵 逞真","athlete_id":"c"})
+    assert resolve_entry("大浜 逞真","大東文化大学",2026,2,idx)==(None,"ambiguous")
     print("selftest passed")
 
 if __name__=="__main__":
