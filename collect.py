@@ -63,7 +63,8 @@ def key(name, team, year, grade):
 # ambiguous candidates or overwrite the original spelling.
 NAME_VARIANTS = str.maketrans({"𠮷":"吉","髙":"高","﨑":"崎","濱":"浜","濵":"浜",
                               "澤":"沢","國":"国","廣":"広","齊":"斉","齋":"斉","斎":"斉",
-                              "邊":"辺","邉":"辺","學":"学"})
+                              "邊":"辺","邉":"辺","學":"学","鼡":"鼠","兒":"児",
+                              "豫":"予","將":"将","瀨":"瀬","栁":"柳","圓":"円"})
 FOREIGN_ALIASES = {
     ("日本大学","キップケメイ"): "シャドラックキップケメイ",
     ("城西大学","キムタイ"): "キムタイヴィクター",
@@ -71,6 +72,34 @@ FOREIGN_ALIASES = {
     ("創価大学","ムチーニ"): "スティーブンムチーニ",
     ("東京国際大学","エティーリ"): "リチャードエティーリ",
 }
+
+# Only known team/short-name combinations are eligible for abbreviated
+# katakana matching. Require a unique candidate with the same year/grade.
+SHORT_NAMES = {
+    "日本大学": {"ドゥング", "キップケメイ"},
+    "国士舘大学": {"ビンセント", "カマウ"},
+    "拓殖大学": {"レメティキ", "ラジニ"},
+    "創価大学": {"ムイル", "ムルワ", "ムチーニ"},
+    "東京国際大学": {"ビンセント", "エティーリ"},
+    "山梨学院大学": {"オニエゴ", "ムルア", "ムトゥク", "キピエゴ"},
+    "専修大学": {"キサイサ", "マイナ"},
+    "駿河台大学": {"ブヌカ", "レマイヤン"},
+    "城西大学": {"キムタイ"},
+    "大東文化大学": {"ワンジル"},
+    "東海大学": {"ロホマン"},
+}
+
+def katakana_key(s):
+    return match_name(s).replace("ヴィ", "ビ").replace("ヴ", "ブ")
+
+def short_match(short, full):
+    short = katakana_key(short)
+    full = katakana_key(full)
+    if not re.fullmatch(r"[ァ-ヺー]+", full):
+        return False
+    return full == short or (
+        len(full) > len(short) and (full.startswith(short) or full.endswith(short))
+    )
 
 def match_name(s):
     return compact(s).translate(NAME_VARIANTS).replace("・","")
@@ -86,8 +115,16 @@ def resolve_entry(name, team, year, grade, index):
     if len(exact)>1: return None, "ambiguous"
     lookup = FOREIGN_ALIASES.get((match_name(team),compact(name)),name)
     matches = [x for x in candidates if match_name(x["name"]) == match_name(lookup)]
+    if len(matches)>1: return None, "ambiguous"
+    # For allowlisted abbreviations, consider both full-name orders and
+    # ビ/ヴィ spellings; ambiguity takes precedence over a single mapped alias.
+    if compact(name) in SHORT_NAMES.get(match_name(team), set()):
+        short_candidates = [x for x in candidates if short_match(name,x["name"])]
+        combined = {x["athlete_id"]: x for x in matches + short_candidates}
+        if len(combined)==1: return next(iter(combined)), "alias"
+        if len(combined)>1: return None, "ambiguous"
     if len(matches)==1: return matches[0]["athlete_id"], "alias" if lookup!=name else "orthographic"
-    return None, "ambiguous" if len(matches)>1 else "unmatched"
+    return None, "unmatched"
 
 def entry_rows(path, year):
     import pdfplumber
@@ -294,6 +331,27 @@ def selftest():
     assert resolve_entry("大浜 逞真","大東文化大学",2026,3,idx)[0] is None
     idx[(2026,"大東文化大学",2)].append({"name":"大濵 逞真","athlete_id":"c"})
     assert resolve_entry("大浜 逞真","大東文化大学",2026,2,idx)==(None,"ambiguous")
+    historical={
+        (2022,"順天堂大学",3):[{"name":"伊豫田 達弥","athlete_id":"c"}],
+        (2022,"明治大学",3):[{"name":"下條 乃將","athlete_id":"d"}],
+        (2022,"専修大学",3):[{"name":"髙瀨 桂","athlete_id":"e"}],
+        (2022,"早稲田大学",2):[{"name":"栁本 匡哉","athlete_id":"f"}],
+        (2023,"城西大学",1):[{"name":"ヴィクター・キムタイ","athlete_id":"g"}],
+        (2022,"国士舘大学",4):[{"name":"ライモイ ヴィンセント","athlete_id":"h"}],
+        (2024,"東京農業大学",2):[{"name":"圓谷 吏生","athlete_id":"i"}],
+    }
+    for team,year,grade,name,expected in [
+        ("順天堂大学",2022,3,"伊予田 達弥","c"),
+        ("明治大学",2022,3,"下條 乃将","d"),
+        ("専修大学",2022,3,"高瀬 桂","e"),
+        ("早稲田大学",2022,2,"柳本 匡哉","f"),
+        ("城西大学",2023,1,"キムタイ","g"),
+        ("国士舘大学",2022,4,"ビンセント","h"),
+        ("東京農業大学",2024,2,"円谷 吏生","i"),
+    ]:
+        assert resolve_entry(name,team,year,grade,historical)[0]==expected
+    historical[(2023,"城西大学",1)].append({"name":"キムタイ テスト","athlete_id":"j"})
+    assert resolve_entry("キムタイ","城西大学",2023,1,historical)[0] is None
     print("selftest passed")
 
 if __name__=="__main__":
