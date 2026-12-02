@@ -287,7 +287,7 @@ def build():
     save("athletes.csv",athletes.values(),["athlete_id","name","high_school"])
     save("athlete_seasons.csv",seasons.values(),["athlete_id","year","team","grade"])
     save("personal_bests.csv",pbs,["athlete_id","year","event","time_sec","record_year","snapshot_date","source_url"])
-    save("entries.csv",entry_out,["athlete_id","race","year","team","name","grade","entry_status","snapshot_date","source_url","source_page"])
+    save("entries.csv",entry_out,["athlete_id","race","year","team","name","grade","entry_status","snapshot_date","source_url","source_page","preferred_section"])
     save("race_results.csv",result_out,["athlete_id","race","year","section","race_date","event","team","name","grade","time_sec","rank","status","source_url"])
     save("races.csv",races.values(),["race","year","section","race_date","event"])
     save("hakone_join_audit.csv",join_report,["year","team","name","grade","section","method","athlete_id"])
