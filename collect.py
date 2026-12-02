@@ -21,7 +21,7 @@ ENTRY_URLS = {
 }
 INDEX = "https://www.hakone-ekiden.jp/record/tournaments.php"
 PROFILE = "https://www.rikujyokyogi.co.jp/2026-27ekiden/103hakone_ekiden"
-QUALIFIER = {2019:88, 2024:110, 2025:120, 2026:147}
+QUALIFIER = {2019:88, 2020:73, 2021:57, 2022:33, 2023:9, 2024:110, 2025:120, 2026:147}
 ROAD = {"izumo":"https://www.izumo-ekiden.jp/data/index.html",
         "all_japan":"https://daigaku-ekiden.com/datafile/index.html",
         "qualifier":"https://www.kgrr.org/competition/",
