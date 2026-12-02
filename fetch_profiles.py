@@ -19,8 +19,12 @@ EXPECTED=("青山学院大学","國學院大學","順天堂大学","早稲田大
           "城西大学","創価大学","帝京大学","日本大学","東洋大学","中央学院大学",
           "東海大学","専修大学","東京農業大学","山梨学院大学","大東文化大学",
           "神奈川大学","日本体育大学","法政大学")
-FALLBACK={"駒澤大学":222755,"創価大学":222757,"東海大学":222762,
-          "専修大学":222763,"東京農業大学":222764,"大東文化大学":222766}
+FALLBACK=dict(zip(
+    ("青山学院大学","國學院大學","順天堂大学","早稲田大学","中央大学",
+     "駒澤大学","城西大学","創価大学","帝京大学","日本大学","東洋大学",
+     "中央学院大学","東海大学","専修大学","東京農業大学","山梨学院大学",
+     "大東文化大学","神奈川大学","日本体育大学","法政大学"),
+    range(222750,222770)))
 PB=re.compile(r"^(\d+[.:]\d{2}[.:]\d{2})\s*(?:\((\d{2,4})年\))?$")
 GRADE=re.compile(r"^(.+?)\s*\(([1-4])\)$")
 BIRTH=re.compile(r"^\d{4}年\d{1,2}月\d{1,2}日$")
@@ -86,13 +90,13 @@ def parse_pb(line,event):
 def parse_page(data,url,team):
     soup=BeautifulSoup(data,"html.parser")
     h2={match_name(h.get_text(" ",strip=True)) for h in soup.find_all("h2")}
-    if match_name(team) not in h2: raise ValueError("team heading not found: "+team)
+    if match_name(team) not in h2: raise ValueError("team heading not found: "+team+"; headings="+str(list(h2)[:8]))
     tables=[t for t in soup.find_all("table") if "名前(学年)" in compact(t.get_text()) and "10000m" in compact(t.get_text())]
-    if not tables: raise ValueError("candidate table not found")
+    if not tables: raise ValueError("candidate table not found; tables="+str(len(soup.find_all("table")))+"; title="+str(soup.title.get_text(strip=True) if soup.title else ""))
     seen=set()
     for table in tables:
         for tr in table.find_all("tr"):
-            cells=tr.find_all("td",recursive=False)
+            cells=tr.find_all(["td","th"],recursive=False)
             if not cells: continue
             lines=[norm(s) for cell in cells for s in cell.stripped_strings if norm(s)]
             # Some name/grade fragments are split by nested inline tags.
@@ -122,7 +126,7 @@ def parse_page(data,url,team):
                        high_school=lines[pos+1] if pos+1<len(lines) else "",
                        entry_status="candidate",snapshot_date="2026-11-20",
                        source_url=url,preferred_section=pref,**vals)
-    if len(seen)<10: raise ValueError(f"only {len(seen)} candidates for {team}")
+    if len(seen)<10: raise ValueError(f"only {len(seen)} candidates for {team}; inspect cached HTML")
 
 def main():
     p=argparse.ArgumentParser()
@@ -134,13 +138,11 @@ def main():
     pages=DEST/"pages"; pages.mkdir(exist_ok=True)
     if not args.offline:
         urls={t:"https://"+HOST+"/archives/"+str(i) for t,i in FALLBACK.items()}
-        for url,file in ((PROFILE,"index.html"),(CATEGORY,"category.html")):
-            try: urls.update(extract_links(cached(url,DEST/file),url))
-            except Exception as exc: print("INDEX FAILED",url,exc)
+        # Explicit article IDs avoid image-only index links and category pagination.
         for team in EXPECTED:
             if team not in urls: print("MISSING LINK",team); continue
             try: cached(urls[team],pages/(team+".html"))
-            except Exception as exc: print("FETCH FAILED",team,exc)
+            except Exception as exc: print("FETCH FAILED",team,urls[team],exc,flush=True)
     rows=[]; failed=[]
     for team in EXPECTED:
         path=pages/(team+".html")
