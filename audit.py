@@ -1,6 +1,6 @@
 """Inspect extraction coverage without modifying data."""
 import csv
-from collections import Counter
+from collections import Counter, defaultdict
 from collect import OUT, reference_team
 
 def load(name):
@@ -22,3 +22,20 @@ for year in range(2020,2028):
     for x in rs:
         if x["athlete_id"] not in ids:
             print("  UNMATCHED:",x["team"],x["name"],x["grade"],x["section"])
+
+print("\nMissing section rows (official teams):")
+for year in range(2020,2027):
+    teams=defaultdict(set)
+    for x in results:
+        if x["race"]=="hakone" and x["year"]==str(year) and not reference_team(x["team"]):
+            teams[x["team"]].add(int(x["section"]))
+    for team,sections in sorted(teams.items()):
+        missing=sorted(set(range(1,11))-sections)
+        if missing: print(year,team,missing)
+print("\nPB coverage among matched competitive runners:")
+pb_keys={(x["year"],x["athlete_id"],x["event"]) for x in pbs}
+entry_keys={(x["year"],x["athlete_id"]) for x in entries}
+for year in range(2020,2027):
+    rs=[x for x in results if x["race"]=="hakone" and x["year"]==str(year) and not reference_team(x["team"]) and (x["year"],x["athlete_id"]) in entry_keys]
+    counts=[sum((x["year"],x["athlete_id"],event) in pb_keys for x in rs) for event in ("5000","10000","half")]
+    print(year,"matched",len(rs),"5000/10000/half",*counts)
