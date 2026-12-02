@@ -2,6 +2,7 @@
 import argparse
 import time
 import urllib.request
+import urllib.error
 import urllib.robotparser
 from urllib.parse import urlsplit
 from collect import ENTRY_URLS, RAW
@@ -28,8 +29,17 @@ def main():
             if base not in robots:
                 req=urllib.request.Request(base+"/robots.txt",headers={"User-Agent":AGENT})
                 rp=urllib.robotparser.RobotFileParser()
-                with urllib.request.urlopen(req,timeout=20) as res:
-                    rp.parse(res.read().decode("utf-8",errors="replace").splitlines())
+                rp.set_url(req.full_url)
+                try:
+                    with urllib.request.urlopen(req,timeout=20) as res:
+                        rp.parse(res.read().decode("utf-8",errors="replace").splitlines())
+                except urllib.error.HTTPError as exc:
+                    if exc.code not in (404, 410):
+                        raise
+                    # A missing robots.txt is not an explicit prohibition.
+                    # --authorized still requires independent permission.
+                    print(f"{base}/robots.txt: HTTP {exc.code}; no robots rules found")
+                    rp.parse(["User-agent: *", "Disallow:"])
                 robots[base]=rp
             if not robots[base].can_fetch(AGENT,url): raise RuntimeError("robots.txt disallows")
             delay=max(2, robots[base].crawl_delay(AGENT) or 0, robots[base].crawl_delay("*") or 0)
@@ -42,7 +52,11 @@ def main():
             path.write_bytes(data)
             print(year,len(data),"bytes")
         except Exception as exc:
-            failures.append(year); print(year,"FAILED",exc)
+            failures.append(year)
+            if isinstance(exc, urllib.error.HTTPError):
+                print(year,"FAILED",exc.code,exc.reason,"URL:",exc.url)
+            else:
+                print(year,"FAILED",exc,"PDF:",url)
     return int(bool(failures))
 
 if __name__=="__main__":
