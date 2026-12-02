@@ -1,0 +1,24 @@
+"""Inspect extraction coverage without modifying data."""
+import csv
+from collections import Counter
+from collect import OUT
+
+def load(name):
+    with (OUT/name).open(encoding="utf-8",newline="") as f:
+        return list(csv.DictReader(f))
+
+entries=load("entries.csv")
+pbs=load("personal_bests.csv")
+results=load("race_results.csv")
+print("year  entries  5000m  10000m  half  result_rows  matched_entries")
+for year in range(2020,2028):
+    y=str(year)
+    es=[x for x in entries if x["year"]==y]
+    ids={x["athlete_id"] for x in es}
+    ps=Counter(x["event"] for x in pbs if x["year"]==y)
+    rs=[x for x in results if x["race"]=="hakone" and x["year"]==y]
+    matched=[x for x in rs if x["athlete_id"] in ids]
+    print(y,len(es),ps["5000"],ps["10000"],ps["half"],len(rs),len(matched),sep="\t")
+    for x in rs:
+        if x["athlete_id"] not in ids:
+            print("  UNMATCHED:",x["team"],x["name"],x["grade"],x["section"])
