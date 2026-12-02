@@ -90,43 +90,63 @@ def parse_pb(line,event):
 def parse_page(data,url,team):
     soup=BeautifulSoup(data,"html.parser")
     h2={match_name(h.get_text(" ",strip=True)) for h in soup.find_all("h2")}
-    if match_name(team) not in h2: raise ValueError("team heading not found: "+team+"; headings="+str(list(h2)[:8]))
-    tables=[t for t in soup.find_all("table") if "名前(学年)" in compact(t.get_text()) and "10000m" in compact(t.get_text())]
-    if not tables: raise ValueError("candidate table not found; tables="+str(len(soup.find_all("table")))+"; title="+str(soup.title.get_text(strip=True) if soup.title else ""))
-    seen=set()
-    for table in tables:
+    if match_name(team) not in h2:
+        raise ValueError("team heading not found: "+team)
+    # Candidate tables can be split by advertisements. Continuation tables
+    # do not necessarily repeat the header. Inspect each row independently.
+    seen={}
+    issues=[]
+    def row_lines(tr):
+        cells=tr.find_all(["td","th"],recursive=False)
+        lines=[norm(s) for cell in cells for s in cell.stripped_strings if norm(s)]
+        merged=[]
+        for s in lines:
+            if re.fullmatch(r"\([1-4]\)",s) and merged:
+                merged[-1]+=" "+s
+            elif re.fullmatch(r"\(\d{2,4}年\)",s) and merged and PB.fullmatch(merged[-1]):
+                merged[-1]+=" "+s
+            else: merged.append(s)
+        return merged
+
+    for table in soup.find_all("table"):
         for tr in table.find_all("tr"):
-            cells=tr.find_all(["td","th"],recursive=False)
-            if not cells: continue
-            lines=[norm(s) for cell in cells for s in cell.stripped_strings if norm(s)]
-            # Some name/grade fragments are split by nested inline tags.
-            # Join an immediately following isolated grade token.
-            merged=[]
-            for s in lines:
-                if re.fullmatch(r"\([1-4]\)",s) and merged:
-                    merged[-1]+=" "+s
-                else: merged.append(s)
-            lines=merged
+            if tr.find_parent("table") is not table: continue
+            lines=row_lines(tr)
             pos=next((i for i,s in enumerate(lines) if GRADE.fullmatch(s) and not re.match(r"^\d",s)),None)
             if pos is None: continue
             m=GRADE.fullmatch(lines[pos])
             name=m[1].strip()
             grade=int(m[2])
-            birth=next((i for i in range(pos+1,min(pos+5,len(lines))) if BIRTH.fullmatch(compact(lines[i]))),None)
-            # Birth date is only a layout delimiter and is never retained.
-            start=birth+1 if birth is not None else pos+2
-            if len(lines)<start+3: raise ValueError("missing PB fields for "+name)
-            vals={}
-            for event,line in zip(("10000","half","5000"),lines[start:start+3]):
-                vals[f"pb_{event}_sec"],vals[f"pb_{event}_year"]=parse_pb(line,event)
-            pref=next((s.split(":",1)[-1] for s in lines if s.startswith("走りたい区間:")),"")
-            if (name,grade) in seen: raise ValueError("duplicate candidate "+name)
-            seen.add((name,grade))
-            yield dict(year=2027,team=team,name=name,grade=grade,
-                       high_school=lines[pos+1] if pos+1<len(lines) else "",
-                       entry_status="candidate",snapshot_date="2026-11-20",
-                       source_url=url,preferred_section=pref,**vals)
-    if len(seen)<10: raise ValueError(f"only {len(seen)} candidates for {team}; inspect cached HTML")
+            try:
+                # Accept malformed month/day separator in the source, without
+                # retaining or interpreting dates of birth.
+                birth=next((i for i in range(pos+1,min(pos+6,len(lines)))
+                    if re.fullmatch(r"\d{4}年\d{1,2}[月日]\d{1,2}日",compact(lines[i]))),None)
+                def token(s):
+                    return bool(PB.fullmatch(s) or DASH.fullmatch(s) or s in ("なし","未公認"))
+                # Find a run of three PB tokens, preserving explicit blanks
+                # represented by dashes. Never shift a missing event into another.
+                start=birth+1 if birth is not None else next(
+                    (i for i in range(pos+1,min(pos+7,len(lines)-2))
+                     if all(token(s) for s in lines[i:i+3])),None)
+                if start is None or len(lines)<start+3:
+                    raise ValueError("PB block not found")
+                vals={}
+                for event,line in zip(("10000","half","5000"),lines[start:start+3]):
+                    vals[f"pb_{event}_sec"],vals[f"pb_{event}_year"]=parse_pb(line,event)
+                pref=next((s.split(":",1)[-1] for s in lines if s.startswith("走りたい区間:")),"")
+                row=dict(year=2027,team=team,name=name,grade=grade,
+                    high_school=lines[pos+1] if pos+1<len(lines) else "",
+                    entry_status="candidate",snapshot_date="2026-11-20",
+                    source_url=url,preferred_section=pref,**vals)
+                key=(match_name(name),grade)
+                if key in seen:
+                    if seen[key]!=row: issues.append(f"{name}: conflicting duplicate")
+                    continue
+                seen[key]=row
+            except ValueError as exc:
+                issues.append(f"{name}: {exc}")
+    return list(seen.values()),issues
 
 def main():
     p=argparse.ArgumentParser()
@@ -143,15 +163,19 @@ def main():
             if team not in urls: print("MISSING LINK",team); continue
             try: cached(urls[team],pages/(team+".html"))
             except Exception as exc: print("FETCH FAILED",team,urls[team],exc,flush=True)
-    rows=[]; failed=[]
+    rows=[]; failed=[]; warnings=[]
     for team in EXPECTED:
         path=pages/(team+".html")
         try:
             url=path.with_suffix(".html.url").read_text().strip()
             if urlsplit(url).scheme!="https" or urlsplit(url).netloc!=HOST: raise ValueError("invalid source URL")
-            team_rows=list(parse_page(path.read_bytes(),url,team))
+            team_rows,issues=parse_page(path.read_bytes(),url,team)
             rows.extend(team_rows)
             print(team,len(team_rows),"candidates",flush=True)
+            if len(team_rows)<10: issues.append("fewer than ten candidates")
+            if issues:
+                warnings.append(team)
+                for issue in issues: print("ROW WARNING",team,issue,flush=True)
         except Exception as exc:
             failed.append(team)
             print("PARSE FAILED",team,exc,flush=True)
@@ -160,8 +184,9 @@ def main():
         with out.open("w",encoding="utf-8",newline="") as f:
             w=csv.DictWriter(f,fieldnames=list(rows[0]))
             w.writeheader();w.writerows(rows)
-    print("TOTAL",len(rows),"candidates;",len(EXPECTED)-len(failed),"/20 teams; failed:",failed)
-    return int(bool(failed))
+    covered={r["team"] for r in rows}
+    print("TOTAL",len(rows),"candidates;",len(covered),"/20 teams with data; failed:",failed,"warnings:",warnings)
+    return int(bool(failed or warnings or len(covered)!=20))
 
 if __name__=="__main__":
     raise SystemExit(main())
