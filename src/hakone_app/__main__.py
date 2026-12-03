@@ -7,7 +7,7 @@ def main() -> None:
     from streamlit.web import cli as stcli
 
     script = Path(__file__).with_name("dashboard.py")
-    sys.argv = ["streamlit", "run", str(script), "--server.address", "localhost", *sys.argv[1:]]
+    sys.argv = ["streamlit", "run", str(script), "--server.address", "localhost", "--browser.gatherUsageStats", "false", *sys.argv[1:]]
     sys.exit(stcli.main())
 
 
