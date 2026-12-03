@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pandas as pd
@@ -60,8 +60,9 @@ def _version_key(version: str):
 
 
 def discover_runs(root: Path) -> list[Run]:
+    root = Path(root)
     runs = []
-    for summary in sorted(Path(root).rglob("summary.json")):
+    for summary in sorted(root.rglob("summary.json")):
         folder = summary.parent
         kind = next((k for k, marker in KIND_MARKERS.items() if (folder / marker).exists()), None)
         if kind is None:
@@ -72,17 +73,28 @@ def discover_runs(root: Path) -> list[Run]:
         try:
             meta = json.loads(summary.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            meta = {}
-        version = str(meta.get("version", version))
+            continue
+        if not isinstance(meta, dict):
+            continue
+        # Explicit run directory labels identify different snapshots, not just algorithm versions.
+        if not (len(parts) >= 2 and parts[0] == "runs"):
+            version = str(meta.get("version", version))
         if re.match(r"^\d", version):  # summary.json may say "0.4"
             version = "v" + version
         runs.append(Run(folder, version, kind, meta))
+    # Never silently select between two distinct runs of the same kind.
+    counts = {}
+    for run in runs:
+        key = (run.version, run.kind)
+        counts[key] = counts.get(key, 0) + 1
+    runs = [replace(r, version=f"{r.version} · {r.path.relative_to(root)}")
+            if counts[(r.version, r.kind)] > 1 else r for r in runs]
     return sorted(runs, key=lambda r: (_version_key(r.version), r.kind))
 
 
 def fmt_time(seconds) -> str:
     """3725.4 -> '1:02:05'; 932 -> '15:32'; NaN -> ''."""
-    if seconds is None or (isinstance(seconds, float) and math.isnan(seconds)):
+    if pd.isna(seconds) or not math.isfinite(float(seconds)):
         return ""
     total = int(round(float(seconds)))
     hours, rest = divmod(total, 3600)
@@ -92,7 +104,7 @@ def fmt_time(seconds) -> str:
 
 def fmt_delta(seconds) -> str:
     """Signed gap such as '+1:05' or '-0:12'."""
-    if seconds is None or (isinstance(seconds, float) and math.isnan(seconds)):
+    if pd.isna(seconds) or not math.isfinite(float(seconds)):
         return ""
     sign = "-" if seconds < 0 else "+"
     return sign + fmt_time(abs(seconds))
