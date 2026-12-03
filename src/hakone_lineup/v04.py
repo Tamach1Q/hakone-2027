@@ -44,8 +44,16 @@ def main():
     p.add_argument("--output", type=Path, default=Path("outputs/lineup_v04"))
     p.add_argument("--simulations", type=int, default=200000)
     p.add_argument("--seed", type=int, default=2027)
+    p.add_argument("--data-as-of", help="Input data cutoff date (YYYY-MM-DD); omit if unknown")
     p.add_argument("--cached-v03", type=Path, help="Reuse v0.3 forecasts after checking input hashes")
     args = p.parse_args()
+    if args.data_as_of:
+        from datetime import date
+
+        try:
+            date.fromisoformat(args.data_as_of)
+        except ValueError:
+            p.error("--data-as-of must be a valid ISO date")
     if args.simulations < 1:
         p.error("--simulations must be positive")
     args.output.mkdir(parents=True, exist_ok=True)
@@ -76,6 +84,7 @@ def main():
     candidates = pd.concat([pd.DataFrame({
         "team": g.team, "name": np.repeat(g.players["name"].to_numpy(), 10),
         "grade": np.repeat(g.players.grade.to_numpy(), 10),
+        "identity": np.repeat(g.players.identity.to_numpy(), 10),
         "section": np.tile(np.arange(1, 11), len(g.players)),
         "predicted_sec": (g.times + shift).ravel(),
     }) for g in future], ignore_index=True)
@@ -93,6 +102,7 @@ def main():
     for name, table in tables.items():
         table.to_csv(args.output / f"{name}.csv", index=False)
     meta = {"version": "0.4", "model": model, "simulations": args.simulations, "seed": args.seed,
+            "data_as_of": args.data_as_of, "candidate_prediction_stage": "corrected",
             "annual_window": window, "annual_correction_sec": correction(raw, 2027, window),
             "mountain_weight": .75, "flat_weight": .25, "team_shrink_years": 3,
             "selection_nll": selection.to_dict(), "inputs_sha256": hashes,
