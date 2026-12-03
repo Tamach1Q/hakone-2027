@@ -40,3 +40,24 @@ uv run hakone-app            # http://localhost:8501 が開く
 既存の v0.4 ZIP は summary.json と CSV を outputs/runs/v0.4/lineup に展開するだけで利用できる。補正内訳から全選手の補正済みタイムを復元するため再シミュレーション不要。v0.3 の ZIP は outputs/runs/v0.3/lineup に置く。区間タイム予測（基礎タイム）とレース用の補正済みタイムは画面で切り替え可能。比較元・比較先ごとに起用モデルを選択する。入力ハッシュが異なる場合は警告を表示する。
 
 新規実行時に入力資料の基準日が確認できていれば `--data-as-of YYYY-MM-DD` を追加する。基準日が不明な既存出力は「未記録」と表示し、生成日時で代用しない。年度別検証は評価チーム数で加重平均し、実オーダー既知の条件付き評価と配置込み評価を区別する。
+
+## 公開サイト（GitHub Pages）
+
+一般公開用の静的サイトは `web/`（React + TypeScript + Vite + Tailwind CSS + ECharts）。
+シミュレーションはローカルで実行し、**大学単位の集計だけ**を JSON に書き出して公開する。
+Streamlit のダッシュボードは開発者向けの分析ツールとしてローカルに残す。
+
+公開するのは、優勝・往路優勝・復路優勝・シード確率、期待順位、順位分布、総合タイムの分位点、
+年度別検証の平均値（タイム順ベースラインと採用モデル）のみ。選手名・オーダー・選手別タイム・入力ハッシュは
+書き出さない（`src/hakone_app/public_export.py` の許可リストと禁止キー検査で保証し、テストで確認）。
+
+```sh
+# 1. 最新の区間配置シミュレーション結果（outputs/ 以下）から公開用 JSON を作る
+uv run python scripts/export_web.py                      # 版を指定: --run outputs/runs/v0.4/lineup
+# 2. ローカルで確認
+cd web && npm ci && npm run dev                          # http://localhost:5173/hakone-2027/
+# 3. web/public/data/forecast.json をコミットして main に push → GitHub Actions がデプロイ
+```
+
+初回のみ GitHub の Settings → Pages → Build and deployment → Source を「GitHub Actions」にする。
+公開URL: https://tamach1q.github.io/hakone-2027/ （大学を指定して共有: `?team=中央大学`）

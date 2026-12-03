@@ -1,0 +1,47 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: system-ui, -apple-system, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Segoe UI", sans-serif;
+  --color-surface: #ffffff;
+  --color-plane: #f6f7f9;
+  --color-ink: #191919;
+  --color-ink-2: #5f6368;
+  --color-line: #e5e7eb;
+  --color-accent: #2370cd;
+  --color-hero: #0e2a4a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --color-surface: #191919;
+    --color-plane: #0b0b0b;
+    --color-ink: #efefef;
+    --color-ink-2: #a0a0a0;
+    --color-line: #303030;
+    --color-accent: #6aabf1;
+    --color-hero: #0a1d33;
+  }
+}
+
+html {
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  font-feature-settings: "palt";
+}
+
+.bg-hero {
+  background:
+    radial-gradient(1200px 500px at 85% -10%, rgba(51, 140, 237, 0.35), transparent 60%),
+    linear-gradient(180deg, var(--color-hero), #12365e);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
