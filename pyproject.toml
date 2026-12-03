@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hakone-2027"
+version = "0.1.0"
+description = "Reproducible conditional leg-time prediction for Hakone Ekiden"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "numpy==2.3.5",
+    "pandas==2.2.3",
+    "scipy==1.17.0",
+    "scikit-learn==1.8.0",
+    "catboost==1.2.8",
+    "beautifulsoup4>=4.12,<5",
+    "pdfplumber>=0.11,<1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
+
+[project.scripts]
+hakone-model = "hakone_model.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
