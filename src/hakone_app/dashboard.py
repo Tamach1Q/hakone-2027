@@ -15,7 +15,11 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from hakone_app.runs import (  # noqa: E402
-    KIND_LABELS, Run, candidate_matrix, discover_runs, fmt_delta, fmt_time,
+    KIND_LABELS, Run, discover_runs, fmt_delta, fmt_time,
+)
+
+from hakone_app.view_data import (  # noqa: E402
+    input_match, player_forecast, variant_has, variant_path, weighted_validation,
 )
 
 SECTIONS = list(range(1, 11))
@@ -30,13 +34,35 @@ def _read(path: str, mtime: float) -> pd.DataFrame:
     return pd.read_csv(path)
 
 
-VARIANT = {"value": ""}  # lineup model variant chosen in the sidebar
-
-
-def table(run: Run, name: str, variant: bool = False) -> pd.DataFrame:
-    prefix = VARIANT["value"] if variant and run.kind == "lineup" else ""
-    path = run.path / f"{prefix + '_' if prefix else ''}{name}.csv"
+def table(run: Run, name: str, variant: str = "") -> pd.DataFrame:
+    path = variant_path(run, name, variant)
     return _read(str(path), path.stat().st_mtime).copy()
+
+
+def variant_label(run, variant):
+    return variant or f"{run.summary.get('model', '採用モデル')}（採用）"
+
+
+def variant_selector(run, label, key):
+    if run.kind != "lineup":
+        return ""
+    return st.selectbox(label, run.variants(), key=key,
+                        format_func=lambda v: variant_label(run, v))
+
+
+def run_context(run, variant=""):
+    meta = run.summary
+    n = meta.get("simulations")
+    count = f"{n:,}" if isinstance(n, int) else "不明"
+    st.caption(f"{run.version}  /  {variant_label(run, variant)}  /  {count} 試行"
+               f"  /  候補 {meta.get('candidate_count', '不明')} 人"
+               f"  /  データ基準日: {meta.get('data_as_of') or '未記録'}")
+    st.info("正式登録前の候補に基づく暫定予測。全校完走を仮定したモデル上の推定確率です。"
+            "故障・棄権・当日変更は未反映。0%は試行中に発生しなかったことを示します。")
+    with st.expander("実験設定・データの出典"):
+        st.write(f"出力先: {run.path}")
+        st.json({k: meta[k] for k in ("model", "seed", "simulations", "annual_correction_sec",
+                                     "inputs_sha256", "limitations", "excluded_groups") if k in meta})
 
 
 def runs_root() -> Path:
@@ -56,7 +82,8 @@ def missing(kind: str, version: str) -> None:
 
 FEATURE_LABELS = {"grade": "学年", "hakone_experience": "箱根の出走経験",
                   "same_leg": "同じ区間の経験", "same_mountain_leg": "山区間(5・6区)の経験",
-                  "izumo_form": "出雲の走り", "all_japan_form": "全日本の走り"}
+                  "izumo_form": "出雲の走り", "all_japan_form": "全日本の走り",
+                  "same_leg_time_advantage": "同一区間の過去好走による補正"}
 
 
 def feature_label(name: str) -> str:
@@ -71,25 +98,28 @@ def team_order(forecast: pd.DataFrame) -> list[str]:
 
 # ---------------------------------------------------------------------- pages
 
-def page_forecast(runs, version):
+def page_forecast(runs, version, variant):
     st.header("総合予想")
     run = pick(runs, version, "lineup")
     if run is None:
         return missing("lineup", version)
-    f = table(run, "team_forecast", True).sort_values("expected_rank").reset_index(drop=True)
-    s = run.summary
-    model = VARIANT["value"] or s.get("model", "?")
-    st.caption(f"{version}｜シミュレーション {s.get('simulations', '?'):,} 回｜起用モデル {model}"
-               f"｜年次補正 {s.get('annual_correction_sec', 0):+.1f} 秒/区間")
+    f = table(run, "team_forecast", variant).sort_values("expected_rank").reset_index(drop=True)
+    run_context(run, variant)
+    st.subheader("優勝候補 TOP 3")
     cols = st.columns(3)
     for col, (_, r) in zip(cols, f.nlargest(3, "win_probability").iterrows()):
         col.metric(r.team, f"{r.win_probability:.1%}")
         col.caption(f"総合優勝確率｜期待順位 {r.expected_rank:.1f}位")
 
+    st.subheader("全大学の確率")
+    metrics = {"win_probability": "総合優勝", "first_day_win_probability": "往路優勝",
+               "second_day_win_probability": "復路優勝", "seed_probability": "シード権"}
+    metric = st.radio("表示指標", list(metrics), format_func=metrics.get, horizontal=True)
     chart = alt.Chart(f).mark_bar(cornerRadiusEnd=3).encode(
-        x=alt.X("win_probability:Q", title="総合優勝確率", axis=alt.Axis(format="%")),
+        x=alt.X(f"{metric}:Q", title=metrics[metric] + "確率",
+                axis=alt.Axis(format="%"), scale=alt.Scale(domain=[0, 1])),
         y=alt.Y("team:N", sort="-x", title=None),
-        color=alt.condition(alt.datum.win_probability >= 0.1, alt.value("#c0392b"), alt.value("#9aa5b1")),
+        color=alt.value("#276678"),
         tooltip=[alt.Tooltip("team", title="大学"),
                  alt.Tooltip("win_probability", title="優勝", format=".1%"),
                  alt.Tooltip("first_day_win_probability", title="往路優勝", format=".1%"),
@@ -110,40 +140,62 @@ def page_forecast(runs, version):
         c: PCT(c, format="percent", min_value=0, max_value=1)
         for c in ["優勝", "往路優勝", "復路優勝", "シード権(10位以内)"]})
 
-    if run.has("rank_distribution"):
+    st.download_button("総合予想 CSV", f.to_csv(index=False).encode("utf-8-sig"),
+                       file_name="team_forecast.csv", mime="text/csv")
+    st.subheader("総合タイムの90%予測区間")
+    times = f.assign(p5_min=f.p5_sec / 60, p50_min=f.p50_sec / 60, p95_min=f.p95_sec / 60)
+    order = team_order(f)
+    axis = alt.Chart(times).encode(y=alt.Y("team:N", sort=order, title=None))
+    interval = axis.mark_rule(strokeWidth=5, color="#8fb3bc").encode(
+        x=alt.X("p5_min:Q", title="総合タイム（分）", scale=alt.Scale(zero=False)),
+        x2="p95_min:Q")
+    midpoint = axis.mark_circle(size=65, color="#153d54").encode(
+        x="p50_min:Q", tooltip=["team", alt.Tooltip("p50_min:Q", title="中央値（分）", format=".2f")])
+    st.altair_chart((interval + midpoint).properties(height=24 * len(f)), use_container_width=True)
+    st.caption("線は5〜95パーセンタイル、点は中央値。予測区間であり、確率推定値の信頼区間ではありません。")
+    if variant_has(run, "rank_distribution", variant):
         st.subheader("順位の分布")
-        d = table(run, "rank_distribution", True)
+        d = table(run, "rank_distribution", variant)
         order = team_order(f)
         base = alt.Chart(d).encode(
             x=alt.X("rank:O", title="総合順位", axis=alt.Axis(labelAngle=0)), y=alt.Y("team:N", sort=order, title=None))
         heat = base.mark_rect().encode(
-            color=alt.Color("probability:Q", title="確率", scale=alt.Scale(scheme="reds"),
+            color=alt.Color("probability:Q", title="確率", scale=alt.Scale(scheme="blues", domain=[0, 1], type="sqrt"),
                             legend=alt.Legend(format="%")),
             tooltip=[alt.Tooltip("team", title="大学"), alt.Tooltip("rank", title="順位"),
                      alt.Tooltip("probability", title="確率", format=".1%")])
         text = base.mark_text(fontSize=10).encode(
             text=alt.Text("probability:Q", format=".0%"),
-            color=alt.condition(alt.datum.probability > 0.15, alt.value("white"), alt.value("#333")),
+            color=alt.condition(alt.datum.probability > 0.40, alt.value("white"), alt.value("#333")),
         ).transform_filter(alt.datum.probability >= 0.05)
         st.altair_chart((heat + text).properties(height=24 * len(order)), use_container_width=True)
 
 
-def page_lineup(runs, version):
+def page_lineup(runs, version, variant):
     st.header("チーム別オーダー予想")
     run = pick(runs, version, "lineup")
     if run is None:
         return missing("lineup", version)
-    f = table(run, "team_forecast", True)
-    team = st.selectbox("大学", team_order(f))
+    f = table(run, "team_forecast", variant)
+    run_context(run, variant)
+    team = st.selectbox("大学", team_order(f), key="team_detail")
     row = f.set_index("team").loc[team]
-    c1, c2, c3 = st.columns(3)
-    c1.metric("優勝確率", f"{row.win_probability:.1%}")
-    c2.metric("期待順位", f"{row.expected_rank:.1f}位")
-    c3.metric("予想タイム(中央値)", fmt_time(row.p50_sec))
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("優勝確率", f"{row.win_probability:.2%}")
+    c2.metric("シード確率", f"{row.seed_probability:.1%}")
+    c3.metric("期待順位", f"{row.expected_rank:.1f}位")
+    c4.metric("総合中央値", fmt_time(row.p50_sec))
+    if variant_has(run, "rank_distribution", variant):
+        d = table(run, "rank_distribution", variant).query("team == @team")
+        st.altair_chart(alt.Chart(d).mark_bar(color="#276678").encode(
+            x=alt.X("rank:O", title="総合順位", sort=list(range(1, len(f) + 1))),
+            y=alt.Y("probability:Q", title="確率", axis=alt.Axis(format="%")),
+            tooltip=["rank", alt.Tooltip("probability", format=".2%")]
+        ).properties(height=165), use_container_width=True)
 
-    if run.has("map_lineups"):
+    if variant_has(run, "map_lineups", variant):
         st.subheader("最も確率の高いオーダー")
-        m = table(run, "map_lineups", True).query("team == @team").sort_values("section")
+        m = table(run, "map_lineups", variant).query("team == @team").sort_values("section")
         st.dataframe(pd.DataFrame({
             "区間": m.section.map(LEG_LABELS), "選手": m.name,
             "予測タイム": m.predicted_sec.map(fmt_time), "この区間の起用確率": m.probability,
@@ -151,12 +203,19 @@ def page_lineup(runs, version):
             column_config={"この区間の起用確率": PCT("この区間の起用確率", format="percent",
                                                  min_value=0, max_value=1)})
 
-    p = table(run, "lineup_probabilities", True).query("team == @team")
+    st.caption("最頻オーダーは全体の効用が最大の合法な配置です。個々の区間の最頻選手を並べたものではありません。")
+    if not variant_has(run, "lineup_probabilities", variant):
+        st.warning("この起用モデルの選手別確率は保存されていません。")
+        return
+    p = table(run, "lineup_probabilities", variant).query("team == @team")
     p = p.sort_values("start_probability", ascending=False)
     st.subheader("選手 × 区間の起用確率")
     show_all = st.toggle("出走確率5%未満の選手も表示", value=False)
     if not show_all:
         p = p[p.start_probability >= 0.05]
+    if p.empty:
+        st.info("表示条件に一致する選手がいません。")
+        return
     order = p.name.tolist()
     long = p.melt(id_vars=["name", "start_probability"], value_vars=[f"leg_{s}" for s in SECTIONS],
                   var_name="leg", value_name="probability")
@@ -173,37 +232,38 @@ def page_lineup(runs, version):
         text=alt.Text("probability:Q", format=".0%"),
         color=alt.condition(alt.datum.probability > 0.45, alt.value("white"), alt.value("#333")),
     ).transform_filter(alt.datum.probability >= 0.03)
-    start = alt.Chart(p).mark_bar(color="#2c7a7b").encode(
-        x=alt.X("start_probability:Q", title="出走確率", scale=alt.Scale(domain=[0, 1]),
-                axis=alt.Axis(format="%", orient="top")),
-        y=alt.Y("name:N", sort=order, title=None, axis=None),
-        tooltip=[alt.Tooltip("name", title="選手"),
-                 alt.Tooltip("start_probability", title="出走確率", format=".1%")])
     height = 26 * max(len(order), 1)
-    st.altair_chart(alt.hconcat((heat + text).properties(width=520, height=height),
-                                start.properties(width=140, height=height)),
-                    use_container_width=False)
+    st.altair_chart((heat + text).properties(height=height), use_container_width=True)
+    st.dataframe(p[["name", "start_probability"]].rename(
+        columns={"name": "選手", "start_probability": "出走確率"}),
+        hide_index=True, use_container_width=True,
+        column_config={"出走確率": PCT(format="percent", min_value=0, max_value=1)})
     st.caption("各マスは「その選手がその区間を走る確率」。行の合計が出走確率です。"
                "オーダー全体の分布から計算しているので、同じ選手が2区間を走る組み合わせは含みません。")
 
 
-def predictions_for(runs, version) -> tuple[pd.DataFrame | None, Run | None]:
-    for kind in ("model", "lineup"):
+def predictions_for(runs, version, source=None):
+    for kind in ([source] if source else ["lineup", "model"]):
         run = pick(runs, version, kind)
-        if run is not None and run.has("candidate_predictions"):
-            return table(run, "candidate_predictions"), run
-    return None, None
+        if run is not None:
+            data, stage = player_forecast(run)
+            if data is not None:
+                return data, run, stage
+    return None, None, None
 
 
 def page_players(runs, version):
     st.header("選手の区間別予測タイム")
-    pred, run = predictions_for(runs, version)
+    sources = [kind for kind in ("lineup", "model") if pick(runs, version, kind)]
+    source = st.radio("タイムの種類", sources, horizontal=True, format_func=KIND_LABELS.get)
+    pred, run, stage = predictions_for(runs, version, source)
     if pred is None:
-        return missing("model", version)
-    st.caption(f"{run.label}｜候補 {pred[['team', 'name']].drop_duplicates().shape[0]} 人 × 10区間")
+        return missing(source, version)
+    st.caption(f"{run.label}｜{stage}｜候補 {pred[['team', 'name']].drop_duplicates().shape[0]} 人 × 10区間")
+    st.caption("全候補の区間予測値を比較しています。起用確率や実際の区間順位を示すものではありません。")
     pred = pred.copy()
-    pred["league_rank"] = pred.groupby("section").predicted_sec.rank(method="min").astype(int)
-    tab_team, tab_leg = st.tabs(["大学ごと", "区間ランキング"])
+    pred["league_rank"] = pred.groupby("section").predicted_sec.rank(method="min").astype("Int64")
+    tab_team, tab_leg, tab_player = st.tabs(["大学ごと", "区間ランキング", "選手の補正内訳"])
 
     with tab_team:
         team = st.selectbox("大学", sorted(pred.team.unique()), key="players_team")
@@ -223,8 +283,8 @@ def page_players(runs, version):
         text = base.mark_text(fontSize=10).encode(
             text="time:N",
             color=alt.condition(alt.datum.league_rank <= 30, alt.value("white"), alt.value("#333")))
-        st.altair_chart((heat + text).properties(width=760, height=24 * len(best)),
-                        use_container_width=False)
+        st.altair_chart((heat + text).properties(height=24 * len(best)),
+                        use_container_width=True)
         st.caption("色が濃いほど、その区間で全候補の中でも速い予測。行は最も順位が高い区間の順。")
 
     with tab_leg:
@@ -234,15 +294,30 @@ def page_players(runs, version):
         view = pd.DataFrame({"順位": d.league_rank, "大学": d.team, "選手": d.name, "学年": d.grade,
                              "予測タイム": d.predicted_sec.map(fmt_time)})
         if "is_10000_estimated" in d:
-            view["10000m"] = d.is_10000_estimated.map({True: "5000mから換算", False: "実測"})
+            view["10000m"] = d.is_10000_estimated.map({True: "5000mから換算", False: "換算なし"})
+            if "pb_10000_sec" in d:
+                view.loc[d.pb_10000_sec.isna() & ~d.is_10000_estimated.fillna(False), "10000m"] = "欠損"
         for col, label in (("aj_rel", "全日本(中央値比%)"), ("iz_rel", "出雲(中央値比%)")):
             if col in d:
                 view[label] = d[col].round(1)
         st.dataframe(view, hide_index=True, use_container_width=True)
-        st.caption("中央値比はその大会・区間の中央値より何%速かったか（マイナスほど速い）。")
+        if "aj_rel" in d or "iz_rel" in d:
+            st.caption("中央値比は大会・区間の中央値に対するタイム差（マイナスほど速い）。")
+    with tab_player:
+        team = st.selectbox("大学", sorted(pred.team.unique()), key="detail_team")
+        subset = pred[pred.team == team]
+        name = st.selectbox("選手", sorted(subset.name.unique()), key="detail_runner")
+        d = subset[subset.name == name].sort_values("section")
+        view = pd.DataFrame({"区間": d.section.map(LEG_LABELS), "予測": d.predicted_sec.map(fmt_time)})
+        for key, title in [("base_sec", "基礎タイム"), ("individual_sec", "同区間補正"),
+                           ("team_sec", "大学補正"), ("annual_sec", "年次補正")]:
+            if key in d:
+                view[title] = d[key].map(fmt_time if key == "base_sec" else fmt_delta)
+        st.dataframe(view, hide_index=True, use_container_width=True)
+        st.caption("補正量はマイナスほど速くなる方向です。保存されていない内訳は表示しません。")
 
 
-def page_accuracy(runs, version):
+def page_accuracy(runs, version, variant):
     st.header("モデルの精度（過去大会での検証）")
     model_run, lineup_run = pick(runs, version, "model"), pick(runs, version, "lineup")
     if model_run is None and lineup_run is None:
@@ -278,11 +353,14 @@ def page_accuracy(runs, version):
     if lineup_run is not None and lineup_run.has("validation_by_year"):
         st.subheader("区間配置（起用）予測")
         v = table(lineup_run, "validation_by_year")
-        avg = v.groupby("model")[["runners_hit", "legs_hit", "mountain_hit", "nll",
-                                  "team_mae_sec", "spearman"]].mean().round(2)
+        avg = weighted_validation(v, ["runners_hit", "legs_hit", "mountain_hit", "nll",
+                                      "team_mae_sec", "spearman"]).round(2)
         avg.columns = ["出走10人の的中数", "区間まで一致", "5・6区一致", "負の対数尤度",
                        "チーム総合MAE(秒)", "順位相関"]
-        st.caption(f"採用モデル: {lineup_run.summary.get('model', '?')}（L0=タイム最小化の最適配置）")
+        st.caption(f"採用モデル: {lineup_run.summary.get('model', '?')}｜チーム年数で加重平均"
+                   "（順位相関は各年の相関の加重平均）。L0=タイム最小化。")
+        st.warning("過去大会の年度順検証ですが、2023〜26年を改良・選定にも利用しています。"
+                   "独立した最終テストや優勝確率の校正結果ではありません。")
         st.dataframe(avg, use_container_width=True, column_config={
             "負の対数尤度": st.column_config.NumberColumn(help="実際のオーダーに付けた確率の低さ。小さいほど良い。L0は確率を出さないので空欄")})
         metric = st.radio("年別の推移", ["legs_hit", "runners_hit", "nll"], horizontal=True,
@@ -303,32 +381,53 @@ def page_accuracy(runs, version):
                                         values=["centered_team_mae", "spearman"]).round(2),
                          use_container_width=True)
             st.caption("centered_team_mae: 年ごとの全体のズレを除いたチーム総合タイムの誤差（秒）。"
-                       "spearman: チーム順位の相関。")
-        if lineup_run.has("coefficients"):
-            c = table(lineup_run, "coefficients", True)
+                       "spearman: チーム順位の相関。実際のオーダーが既知の条件付き評価です。")
+        if variant_has(lineup_run, "coefficients", variant):
+            c = table(lineup_run, "coefficients", variant)
             c["feature"] = c.feature.map(feature_label)
             st.altair_chart(alt.Chart(c).mark_bar().encode(
                 x=alt.X("beta:Q", title="係数（大きいほど起用されやすい）"),
-                y=alt.Y("feature:N", sort=None, title=None, axis=alt.Axis(labelOverlap=False, labelLimit=240)),
+                y=alt.Y("feature:N", sort=c.feature.tolist(), title=None, axis=alt.Axis(labelOverlap=False, labelLimit=240)),
                 color=alt.condition(alt.datum.beta > 0, alt.value("#2c7a7b"), alt.value("#c0392b")),
                 tooltip=["feature", alt.Tooltip("beta", format=".2f")],
             ).properties(height=26 * len(c), title="監督の起用傾向（学習した係数）"),
                 use_container_width=True)
+            st.caption("効用係数は特徴量の尺度に依存する条件付きの関連性です。監督の意図や因果関係を証明しません。")
 
 
 def page_compare(runs):
     st.header("バージョン比較")
     kind = st.radio("比較対象", ["lineup", "model"], horizontal=True, format_func=KIND_LABELS.get)
-    versions = [r.version for r in runs if r.kind == kind]
-    if len(versions) < 2:
+    versions = list(dict.fromkeys(r.version for r in runs if r.kind == kind))
+    if not versions or (len(versions) < 2 and not any(
+        len(r.variants()) > 1 for r in runs if r.kind == kind
+    )):
         st.info(f"「{KIND_LABELS[kind]}」の出力が2バージョン以上ありません（現在: {', '.join(versions) or 'なし'}）。")
         return
     c1, c2 = st.columns(2)
-    a = c1.selectbox("比較元", versions, index=len(versions) - 2)
+    a = c1.selectbox("比較元", versions, index=max(0, len(versions) - 2))
     b = c2.selectbox("比較先", versions, index=len(versions) - 1)
     ra, rb = pick(runs, a, kind), pick(runs, b, kind)
+    av, bv = "", ""
     if kind == "lineup":
-        fa, fb = table(ra, "team_forecast", True), table(rb, "team_forecast", True)
+        av = variant_selector(ra, "比較元の起用モデル", "compare_a_variant")
+        bv = variant_selector(rb, "比較先の起用モデル", "compare_b_variant")
+    if ra.path == rb.path and av == bv:
+        st.info("異なるバージョンまたは起用モデルを選択してください。")
+        return
+    matched = input_match(ra, rb)
+    if matched is False:
+        st.warning("入力ハッシュが異なります。モデル変更とデータ変更の両方が差に含まれます。")
+    elif matched is None:
+        st.caption("入力ハッシュが不足しているため、同一入力か確認できません。")
+    else:
+        st.caption("入力ファイルのハッシュは一致しています。")
+    a = "A · " + a + (f" / {variant_label(ra, av)}" if kind == "lineup" else "")
+    b = "B · " + b + (f" / {variant_label(rb, bv)}" if kind == "lineup" else "")
+    if kind == "lineup":
+        fa, fb = table(ra, "team_forecast", av), table(rb, "team_forecast", bv)
+        if set(fa.team) != set(fb.team):
+            st.warning("出場校が異なるため、確率の差は出場校の変更も含みます。共通の大学のみ表示します。")
         d = fa[["team", "win_probability", "expected_rank"]].merge(
             fb[["team", "win_probability", "expected_rank"]], on="team", suffixes=("_a", "_b"))
         d["diff"] = d.win_probability_b - d.win_probability_a
@@ -364,28 +463,38 @@ def page_compare(runs):
         st.caption("区間あたりの平均絶対誤差（秒）。差がマイナスなら比較先の方が正確。")
         st.dataframe(view, use_container_width=True)
     st.subheader("選手の予測タイムを比べる")
-    pa, _ = predictions_for(runs, a)
-    pb, _ = predictions_for(runs, b)
+    pa, stage_a = player_forecast(ra)
+    pb, stage_b = player_forecast(rb)
     if pa is None or pb is None:
         st.info("どちらかのバージョンに選手別の予測がありません。")
         return
-    team = st.selectbox("大学", sorted(set(pa.team) & set(pb.team)), key="cmp_team")
+    st.caption(f"{a}: {stage_a} / {b}: {stage_b}")
+    common = sorted(set(pa.team) & set(pb.team))
+    if not common:
+        st.info("共通の大学がありません。")
+        return
+    team = st.selectbox("大学", common, key="cmp_team")
     names = sorted(set(pa[pa.team == team].name) & set(pb[pb.team == team].name))
+    if not names:
+        st.info("共通の選手がいません。")
+        return
     name = st.selectbox("選手", names)
-    wa = candidate_matrix(pa[(pa.team == team) & (pa.name == name)])
-    wb = candidate_matrix(pb[(pb.team == team) & (pb.name == name)])
-    rows = []
-    for s in SECTIONS:
-        va, vb = wa[s].iloc[0], wb[s].iloc[0]
-        rows.append({"区間": LEG_LABELS[s], a: fmt_time(va), b: fmt_time(vb), "差": fmt_delta(vb - va)})
-    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    wa = pa[(pa.team == team) & (pa.name == name)][["section", "predicted_sec"]]
+    wb = pb[(pb.team == team) & (pb.name == name)][["section", "predicted_sec"]]
+    m = wa.merge(wb, on="section", how="outer", suffixes=("_a", "_b"), validate="one_to_one").sort_values("section")
+    st.dataframe(pd.DataFrame({"区間": m.section.map(LEG_LABELS),
+        a: m.predicted_sec_a.map(fmt_time), b: m.predicted_sec_b.map(fmt_time),
+        "差": (m.predicted_sec_b - m.predicted_sec_a).map(fmt_delta)}),
+        hide_index=True, use_container_width=True)
 
 
 # ----------------------------------------------------------------------- main
 
 def main() -> None:
     st.set_page_config(page_title="箱根駅伝2027 予測ダッシュボード", page_icon="🏃", layout="wide")
-    st.sidebar.title("箱根駅伝2027")
+    st.sidebar.title("箱根駅伝 2027")
+    st.title("箱根駅伝2027を20万回開催してみた")
+    st.caption("HAKONE 2027 / RACE FORECAST — データに基づく確率的なレース予測")
     root = runs_root()
     if not root.exists():
         st.error(f"出力フォルダが見つかりません: {root}")
@@ -399,22 +508,27 @@ def main() -> None:
     have = [KIND_LABELS[r.kind] for r in runs if r.version == version]
     st.sidebar.caption("この版の出力: " + "、".join(have))
     lineup = pick(runs, version, "lineup")
-    VARIANT["value"] = ""
-    if lineup is not None and len(lineup.variants()) > 1:
-        chosen = lineup.summary.get("model", "採用モデル")
-        VARIANT["value"] = st.sidebar.selectbox(
-            "起用モデル", lineup.variants(),
-            format_func=lambda v: f"{chosen}（採用）" if v == "" else v,
-            help="同じ版で保存された別の起用モデルのシミュレーションに切り替えます")
+    choice = st.sidebar.radio("画面", ["総合予想", "チーム別オーダー", "選手の予測タイム",
+                                      "モデルの精度", "バージョン比較"])
+    variant = ""
+    if choice in ("総合予想", "チーム別オーダー", "モデルの精度") and lineup is not None and len(lineup.variants()) > 1:
+        variant = st.sidebar.selectbox(
+            "起用モデル", lineup.variants(), key=f"variant_{version}",
+            format_func=lambda v: variant_label(lineup, v),
+            help="同じ版で保存された別の起用モデルの結果に切り替えます")
     pages = {
-        "総合予想": lambda: page_forecast(runs, version),
-        "チーム別オーダー": lambda: page_lineup(runs, version),
+        "総合予想": lambda: page_forecast(runs, version, variant),
+        "チーム別オーダー": lambda: page_lineup(runs, version, variant),
         "選手の予測タイム": lambda: page_players(runs, version),
-        "モデルの精度": lambda: page_accuracy(runs, version),
+        "モデルの精度": lambda: page_accuracy(runs, version, variant),
         "バージョン比較": lambda: page_compare(runs),
     }
-    choice = st.sidebar.radio("画面", list(pages), label_visibility="collapsed")
-    pages[choice]()
+    try:
+        pages[choice]()
+    except (OSError, ValueError, KeyError, pd.errors.ParserError) as exc:
+        st.error("出力ファイルの不足・形式の不一致があります。別の実験結果を選択するか、出力を再生成してください。")
+        with st.expander("詳細"):
+            st.code(str(exc))
     with st.sidebar.expander("出力の置き方"):
         st.markdown("`--output outputs/runs/<版>/models` と `--output outputs/runs/<版>/lineup` "
                     "で実行すると、版ごとに自動で読み込みます。")
