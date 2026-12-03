@@ -5,3 +5,10 @@ data/raw/
 data/processed/
 *.pyc
 .DS_Store
+
+# Local model outputs and build products
+outputs/
+*.egg-info/
+.ruff_cache/
+catboost_info/
+profiles-fetch.log
