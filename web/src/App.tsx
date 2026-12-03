@@ -37,6 +37,13 @@ export default function App() {
       .catch((e: Error) => setError(e.message));
   }, []);
 
+  // The sections render only after the data arrives, so the browser's own jump to #hash misses them.
+  useEffect(() => {
+    if (!data || !location.hash) return;
+    const id = decodeURIComponent(location.hash.slice(1));
+    requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView());
+  }, [data]);
+
   const selectTeam = useCallback((name: string, scroll = false) => {
     setTeam(name);
     const url = new URL(location.href);
