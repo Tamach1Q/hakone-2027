@@ -3,16 +3,20 @@ import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
 
-from .data import SECTIONS
+from .data import RAW_PB, ROAD_FEATURES, SECTIONS, add_effective_10000, converter_for_year
 from .models import MODEL_NAMES, ModelSuite
 
 
-def evaluate(data: pd.DataFrame):
+def evaluate(data: pd.DataFrame, pairs: pd.DataFrame | None = None):
     historical = []
     predictions = []
     for year in range(2021, 2027):
         train = data[data.year < year]
         test = data[data.year == year].copy()
+        if pairs is not None:
+            converter = converter_for_year(pairs, year)
+            train = add_effective_10000(train, converter)
+            test = add_effective_10000(test, converter)
         history = pd.concat(historical, ignore_index=True) if historical else None
         pred = ModelSuite().fit(train, catboost=year >= 2022).predict(test, history)
         # Store the residual only after the target-year prediction.
@@ -50,6 +54,35 @@ def group_metrics(predictions: pd.DataFrame, group: str) -> pd.DataFrame:
                 group: value, "model": model, "n": len(part),
                 "mae_sec": err.abs().mean(), "rmse_sec": np.sqrt((err**2).mean()),
             })
+    return pd.DataFrame(rows)
+
+
+def subset_metrics(predictions: pd.DataFrame) -> pd.DataFrame:
+    """MAE and bias for the groups the 5000m / road features target.
+
+    A negative bias on estimated_10000 rows would mean the 5000m-derived
+    mark makes runners look faster than they ran (optimism from taking the
+    faster of actual and estimate).
+    """
+    subsets = {
+        "all": predictions.index == predictions.index,
+        "grade1": predictions.grade.eq(1),
+        "raw_pbs_missing": predictions[RAW_PB].isna().all(axis=1),
+        "estimated_10000": predictions.is_10000_estimated.astype(bool),
+        "actual_10000": (~predictions.is_10000_estimated.astype(bool)) & predictions.pb_10000_sec.notna(),
+        "missing_effective_10000": predictions.effective_10000_sec.isna(),
+        "has_road": predictions[ROAD_FEATURES].notna().any(axis=1),
+        "no_road": predictions[ROAD_FEATURES].isna().all(axis=1),
+    }
+    rows = []
+    for name, mask in subsets.items():
+        for period, keep in [("all_2022_2026", predictions.year.ge(2022)),
+                             ("holdout_2026", predictions.year.eq(2026))]:
+            part = predictions[mask & keep]
+            for model in MODEL_NAMES:
+                err = part[model] - part.time_sec
+                rows.append({"subset": name, "period": period, "model": model, "n": len(part),
+                             "mae_sec": err.abs().mean(), "bias_sec": err.mean()})
     return pd.DataFrame(rows)
 
 
