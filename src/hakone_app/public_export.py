@@ -174,21 +174,25 @@ def assert_public(data) -> None:
             raise ExportError("公開データに不正なネスト")
         if isinstance(v, float) and not math.isfinite(v):
             raise ExportError("公開データに非有限数")
+    def array(value):
+        if not isinstance(value, list):
+            raise ExportError("公開データに不正な配列")
+        return value
     keys(data, ["schema", "run", "teams", "validation", "baseline_model"], ["explorer"])
     scalar(data["schema"])
     scalar(data["baseline_model"])
     keys(data["run"], [*RUN_FIELDS, "version"])
     for v in data["run"].values():
         scalar(v)
-    for team in data["teams"]:
+    for team in array(data["teams"]):
         keys(team, [*TEAM_FIELDS.values(), "rank_distribution"])
         for k, v in team.items():
             if k == "rank_distribution":
-                for p in v:
+                for p in array(v):
                     scalar(p)
             else:
                 scalar(v)
-    for row in data["validation"]:
+    for row in array(data["validation"]):
         keys(row, ["year", "model"], VALIDATION_FIELDS)
         for v in row.values():
             scalar(v)
@@ -197,13 +201,14 @@ def assert_public(data) -> None:
         keys(e, ["file", "races", "legs", "teams", "base_sec", "dtype"])
         for k, v in e.items():
             if k in ("teams", "base_sec"):
-                for x in v:
+                for x in array(v):
                     scalar(x)
             else:
                 scalar(v)
 
 
 def write_public_data(data: dict, output: Path, run: Run | None = None) -> None:
+    assert_public(data)
     output.parent.mkdir(parents=True, exist_ok=True)
     samples_path = output.parent / SAMPLES_FILE
     if "explorer" in data:
