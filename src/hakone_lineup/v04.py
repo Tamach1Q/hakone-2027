@@ -71,7 +71,15 @@ def main():
     selection = rows[(rows.year < 2026) & rows.model.isin(["L3", "L4"])].groupby("model").nll.mean()
     model = str(selection.idxmin())
     time = pd.concat([time_validation(base, groups), time_validation(base, individual).query('variant != "base"').assign(variant="individual")], ignore_index=True)
-    tables = {"time_validation": time, "validation_detail": rows,
+    # Corrected 2027 leg times per runner, for the dashboard's player view.
+    shift = correction(raw, 2027, window)
+    candidates = pd.concat([pd.DataFrame({
+        "team": g.team, "name": np.repeat(g.players["name"].to_numpy(), 10),
+        "grade": np.repeat(g.players.grade.to_numpy(), 10),
+        "section": np.tile(np.arange(1, 11), len(g.players)),
+        "predicted_sec": (g.times + shift).ravel(),
+    }) for g in future], ignore_index=True)
+    tables = {"candidate_predictions": candidates, "time_validation": time, "validation_detail": rows,
               "validation_by_year": summarize_validation(rows), "validation_coefficients": coeff,
               "annual_bias": bias, "residuals": raw, "corrections": audit}
     for variant in dict.fromkeys([model, "L2", "L3"]):

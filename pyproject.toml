@@ -19,9 +19,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
+app = ["streamlit>=1.40,<2"]
 
 [project.scripts]
 hakone-model = "hakone_model.cli:main"
+hakone-app = "hakone_app.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
