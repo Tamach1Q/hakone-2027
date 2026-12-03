@@ -1,4 +1,4 @@
-import { BarChart, CustomChart, HeatmapChart, ScatterChart } from "echarts/charts";
+import { BarChart, LineChart, CustomChart, HeatmapChart, ScatterChart } from "echarts/charts";
 import {
   GridComponent,
   LegendComponent,
@@ -12,6 +12,7 @@ import { useEffect, useRef } from "react";
 
 echarts.use([
   BarChart,
+  LineChart,
   CustomChart,
   HeatmapChart,
   ScatterChart,

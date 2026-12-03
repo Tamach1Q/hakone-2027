@@ -110,3 +110,14 @@ def test_samples_removed_when_run_has_none(tmp_path):
     (out.parent / "samples.bin").write_bytes(b"old")
     write_public_data(build_public_data(run), out, run)
     assert not (out.parent / "samples.bin").exists()
+
+
+def test_allowlist_rejects_unknown_keys_and_nested_objects(tmp_path):
+    data = build_public_data(make_lineup(tmp_path / "lineup"))
+    data["run"]["unexpected"] = "not approved"
+    with pytest.raises(ExportError):
+        assert_public(data)
+    del data["run"]["unexpected"]
+    data["teams"][0]["rank_distribution"] = {"identity": 0.9}
+    with pytest.raises(ExportError):
+        assert_public(data)
