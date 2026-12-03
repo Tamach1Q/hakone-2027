@@ -83,3 +83,30 @@ def test_latest_run_and_write(tmp_path):
     out = tmp_path / "web/forecast.json"
     write_public_data(build_public_data(run), out)
     assert json.loads(out.read_text(encoding="utf-8"))["run"]["version"] == "v0.4"
+
+
+def test_explorer_samples_are_team_level_and_ordered(tmp_path):
+    import numpy as np
+    run = make_lineup(tmp_path / "lineup")
+    times = np.full((4, 2, 10), 3600.0, dtype=np.float32)
+    times[:, 1, :] += 30  # npz column 1 is "A": A is 30 s per leg slower
+    np.savez_compressed(run.path / "race_samples.npz", times=times, teams=np.array(["B", "A"]))
+    data = build_public_data(run)
+    meta = data["explorer"]
+    assert meta["races"] == 4 and meta["legs"] == 10 and meta["teams"] == ["A", "B"]
+    out = tmp_path / "web" / "forecast.json"
+    write_public_data(data, out, run)
+    raw = np.frombuffer((out.parent / "samples.bin").read_bytes(), dtype="<i2").reshape(4, 2, 10)
+    restored = raw + np.array(meta["base_sec"])
+    # file order follows data["teams"] (A first), not the npz order (B first)
+    assert np.allclose(restored[:, 1] - restored[:, 0], -30)
+    assert "should never leak" not in json.dumps(data, ensure_ascii=False)
+
+
+def test_samples_removed_when_run_has_none(tmp_path):
+    run = make_lineup(tmp_path / "lineup")
+    out = tmp_path / "web" / "forecast.json"
+    out.parent.mkdir(parents=True)
+    (out.parent / "samples.bin").write_bytes(b"old")
+    write_public_data(build_public_data(run), out, run)
+    assert not (out.parent / "samples.bin").exists()

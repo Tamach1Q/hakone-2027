@@ -24,7 +24,18 @@ export interface ValidationRow {
   spearman: number;
 }
 
+/** Per-race university x leg times for the in-browser explorer (no runner data). */
+export interface ExplorerMeta {
+  file: string;
+  races: number;
+  legs: number;
+  teams: string[];
+  base_sec: number[];
+  dtype: "int16le";
+}
+
 export interface Forecast {
+  explorer?: ExplorerMeta;
   schema: number;
   run: {
     model: string;

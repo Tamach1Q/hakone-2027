@@ -48,11 +48,12 @@ def main() -> int:
     except (ExportError, FileNotFoundError) as error:
         print(f"エラー: {error}", file=sys.stderr)
         return 1
-    write_public_data(data, args.output)
+    write_public_data(data, args.output, run)
     info = data["run"]
     print(f"{run.path} → {args.output}")
     print(json.dumps({"version": info["version"], "model": info["model"],
-                      "teams": len(data["teams"]), "simulations": info["simulations"]},
+                      "teams": len(data["teams"]), "simulations": info["simulations"],
+                      "explorer_races": data.get("explorer", {}).get("races", 0)},
                      ensure_ascii=False))
     return 0
 

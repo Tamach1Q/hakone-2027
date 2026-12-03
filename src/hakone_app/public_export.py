@@ -10,6 +10,7 @@ import json
 import math
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from .runs import Run, discover_runs
@@ -110,6 +111,35 @@ def _validation(run: Run, model: str) -> list[dict]:
     return rows
 
 
+SAMPLES_FILE = "samples.bin"
+
+
+def explorer_samples(run: Run, teams: list[str]) -> tuple[dict, bytes] | None:
+    """Per-race, per-university leg times for in-browser re-aggregation.
+
+    Only university x leg times leave the machine (no runners). Stored as
+    little-endian int16 seconds relative to each leg's median, ordered
+    race -> university (same order as data["teams"]) -> leg.
+    """
+    path = run.path / "race_samples.npz"
+    if not path.exists():
+        return None
+    npz = np.load(path, allow_pickle=False)
+    times, source = npz["times"].astype(np.float64), [str(t) for t in npz["teams"]]
+    if sorted(source) != sorted(teams) or times.ndim != 3 or times.shape[1] != len(teams):
+        raise ExportError("race_samples.npz の大学が team_forecast.csv と一致しません")
+    times = times[:, [source.index(t) for t in teams], :]
+    if not np.isfinite(times).all():
+        raise ExportError("race_samples.npz に欠損があります")
+    base = np.round(np.median(times, axis=(0, 1)))
+    offset = np.round(times - base)
+    if np.abs(offset).max() > 32000:
+        raise ExportError("サンプルのタイムが int16 に収まりません")
+    meta = {"file": SAMPLES_FILE, "races": int(times.shape[0]), "legs": int(times.shape[2]),
+            "teams": teams, "base_sec": [float(b) for b in base], "dtype": "int16le"}
+    return meta, offset.astype("<i2").tobytes()
+
+
 def build_public_data(run: Run, variant: str = "") -> dict:
     if variant and variant not in run.variants():
         raise ExportError(f"{run.label}: 未保存の起用モデル {variant}")
@@ -127,6 +157,10 @@ def build_public_data(run: Run, variant: str = "") -> dict:
         "validation": _validation(run, model),
         "baseline_model": BASELINE_MODEL,
     }
+    if not variant:  # samples are saved for the selected model only
+        samples = explorer_samples(run, [t["team"] for t in data["teams"]])
+        if samples is not None:
+            data["explorer"] = samples[0]
     assert_public(data)
     return data
 
@@ -145,7 +179,15 @@ def assert_public(data) -> None:
     walk(data, "$")
 
 
-def write_public_data(data: dict, output: Path) -> None:
+def write_public_data(data: dict, output: Path, run: Run | None = None) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
+    samples_path = output.parent / SAMPLES_FILE
+    if "explorer" in data:
+        if run is None:
+            raise ExportError("サンプルを書き出すには run が必要です")
+        _, payload = explorer_samples(run, data["explorer"]["teams"])
+        samples_path.write_bytes(payload)
+    elif samples_path.exists():
+        samples_path.unlink()  # never leave samples from another run behind
     text = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     output.write_text(text + "\n", encoding="utf-8")

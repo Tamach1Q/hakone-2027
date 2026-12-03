@@ -44,6 +44,8 @@ def main():
     p.add_argument("--output", type=Path, default=Path("outputs/lineup_v04"))
     p.add_argument("--simulations", type=int, default=200000)
     p.add_argument("--seed", type=int, default=2027)
+    p.add_argument("--samples", type=int, default=0,
+                   help="Save the first N simulated races (team x leg times) for the public explorer")
     p.add_argument("--data-as-of", help="Input data cutoff date (YYYY-MM-DD); omit if unknown")
     p.add_argument("--cached-v03", type=Path, help="Reuse v0.3 forecasts after checking input hashes")
     args = p.parse_args()
@@ -94,14 +96,18 @@ def main():
     for variant in dict.fromkeys([model, "L2", "L3"]):
         print(f"Simulating {variant}: {args.simulations:,} races", flush=True)
         beta = fit(hist, V4_MODELS[variant])
-        result = simulate(future, beta, variant, raw, window, args.simulations, args.seed)
+        sink = {"keep": args.samples} if args.samples and variant == model else None
+        result = simulate(future, beta, variant, raw, window, args.simulations, args.seed, sink)
+        if sink is not None:
+            np.savez_compressed(args.output / "race_samples.npz", times=sink["times"],
+                                teams=np.array(sink["teams"]))
         prefix = "" if variant == model else variant + "_"
         for name, table in zip(["team_forecast", "rank_distribution", "lineup_probabilities", "map_lineups"], result):
             tables[prefix + name] = table
         tables[prefix + "coefficients"] = pd.DataFrame({"feature": V4_FEATURES[:len(beta)], "beta": beta})
     for name, table in tables.items():
         table.to_csv(args.output / f"{name}.csv", index=False)
-    meta = {"version": "0.4", "model": model, "simulations": args.simulations, "seed": args.seed,
+    meta = {"version": "0.4", "model": model, "explorer_samples": args.samples, "simulations": args.simulations, "seed": args.seed,
             "data_as_of": args.data_as_of, "candidate_prediction_stage": "corrected",
             "annual_window": window, "annual_correction_sec": correction(raw, 2027, window),
             "mountain_weight": .75, "flat_weight": .25, "team_shrink_years": 3,

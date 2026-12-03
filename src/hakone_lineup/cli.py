@@ -69,7 +69,10 @@ def summarize_validation(rows):
     return pd.DataFrame(results)
 
 
-def simulate(groups, beta, model, raw, window, count, seed):
+def simulate(groups, beta, model, raw, window, count, seed, sample_sink=None):
+    """Simulate races. If sample_sink is a dict with "keep": n, the first n races'
+    per-team, per-leg times are stored in sample_sink["times"] (races x teams x legs).
+    Storing samples does not change the random stream, so results are identical."""
     rng = np.random.default_rng(seed)
     team_pool, race_pool = residual_pools(raw, window)
     shared = race_pool[rng.integers(len(race_pool), size=count)]
@@ -77,6 +80,10 @@ def simulate(groups, beta, model, raw, window, count, seed):
     total = np.empty((count, len(groups)))
     first, second = np.empty_like(total), np.empty_like(total)
     probability, orders = [], []
+    keep = min(int(sample_sink.get("keep", 0)), count) if sample_sink is not None else 0
+    if keep:
+        sample_sink["times"] = np.empty((keep, len(groups), len(LEGS)), dtype=np.float32)
+        sample_sink["teams"] = [g.team for g in groups]
     for j, g in enumerate(groups):
         u = g.features[:, :, :len(beta)] @ beta
         dist = Gibbs(u)
@@ -95,6 +102,9 @@ def simulate(groups, beta, model, raw, window, count, seed):
             sampled = dist.sample(end-start, rng)
             noise = team_pool[rng.integers(len(team_pool), size=end-start)] + shared[start:end]
             times = g.times[sampled, LEGS] + adjustment + noise
+            if start < keep:
+                stop = min(end, keep)
+                sample_sink["times"][start:stop, j] = times[:stop - start]
             first[start:end, j] = times[:, :5].sum(axis=1)
             second[start:end, j] = times[:, 5:].sum(axis=1)
             total[start:end, j] = times.sum(axis=1)

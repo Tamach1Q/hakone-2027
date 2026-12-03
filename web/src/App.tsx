@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Accuracy } from "./components/Accuracy";
+import { Explorer } from "./components/Explorer";
 import { ProbabilityChart } from "./components/ProbabilityChart";
 import { RankHeatmap } from "./components/RankHeatmap";
 import { TeamDetail } from "./components/TeamDetail";
@@ -12,6 +13,7 @@ const REPO_URL = "https://github.com/Tamach1Q/hakone-2027";
 
 const NAV = [
   { id: "probability", label: "優勝確率" },
+  { id: "explore", label: "動かしてみる" },
   { id: "ranks", label: "順位分布" },
   { id: "time", label: "総合タイム" },
   { id: "team", label: "大学別" },
@@ -123,9 +125,20 @@ export default function App() {
           <ProbabilityChart teams={teams} />
         </Section>
 
+        {data.explorer && (
+          <Section
+            id="explore"
+            kicker="02"
+            title="自分で動かしてみる"
+            lead="「この大学がもう少し速かったら？」「往路を制した世界線では？」——シミュレーション結果をその場で数え直します。2校の直接対決もここで比べられます。"
+          >
+            <Explorer meta={data.explorer} simulations={sims} />
+          </Section>
+        )}
+
         <Section
           id="ranks"
-          kicker="02"
+          kicker="03"
           title="何位になりやすいか"
           lead="1行が1校。横に見ると、その大学が各順位になった割合です。色が濃いほど起こりやすい順位で、上から期待順位の順に並んでいます。"
         >
@@ -134,24 +147,24 @@ export default function App() {
 
         <Section
           id="time"
-          kicker="03"
+          kicker="04"
           title="総合タイムの予想"
           lead="同じオーダーでも当日の調子やコンディションでタイムはぶれます。点が20万回の真ん中、帯が上下5%を除いた範囲です。"
         >
           <TimeRangeChart teams={teams} />
         </Section>
 
-        <Section id="team" kicker="04" title="大学別に見る">
+        <Section id="team" kicker="05" title="大学別に見る">
           <TeamDetail teams={teams} selected={team} onSelect={(name) => selectTeam(name)} />
         </Section>
 
-        <Section id="table" kicker="05" title="全大学の一覧" lead="列の見出しをタップすると並べ替えられます。大学名を押すと詳細に移動します。">
+        <Section id="table" kicker="06" title="全大学の一覧" lead="列の見出しをタップすると並べ替えられます。大学名を押すと詳細に移動します。">
           <TeamTable teams={teams} onSelect={(name) => selectTeam(name, true)} />
         </Section>
 
         <Section
           id="accuracy"
-          kicker="06"
+          kicker="07"
           title="このモデルはどれくらい当たるのか"
           lead="2023〜2026年の箱根を、その年より前のデータだけで予想し、実際のオーダーと答え合わせしました。比較相手は「予測タイムが速い順に区間を埋めるだけ」の方法です。"
         >
@@ -161,7 +174,7 @@ export default function App() {
           </p>
         </Section>
 
-        <Section id="method" kicker="07" title="仕組み">
+        <Section id="method" kicker="08" title="仕組み">
           <ol className="grid gap-3 sm:grid-cols-3">
             {[
               {
