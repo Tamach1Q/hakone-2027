@@ -65,14 +65,18 @@ def export(run, profiles, processed, forecast):
     if any(str(public['run'].get(k))!=str(meta[k]) for k in ['model','seed','simulations','candidate_count']): raise ValueError('forecast/run mismatch')
     if public['run']['version'].lstrip('v')!=str(meta['version']).lstrip('v'): raise ValueError('version mismatch')
     if meta['inputs_sha256'][profiles.name]!=hashlib.sha256(profiles.read_bytes()).hexdigest(): raise ValueError('profile input hash mismatch')
+    if meta['inputs_sha256'].get('entries.csv') and meta['inputs_sha256']['entries.csv']!=hashlib.sha256((processed/'entries.csv').read_bytes()).hexdigest(): raise ValueError('history roster input hash mismatch')
+    if abs(float(public['run']['annual_correction_sec'])-float(meta['annual_correction_sec']))>0.0051: raise ValueError('annual correction mismatch')
     f=pd.read_csv(run/'team_forecast.csv').set_index('team')
     ranks=pd.read_csv(run/'rank_distribution.csv').pivot(index='team',columns='rank',values='probability')
-    if set(f.index)!=set(t['team'] for t in public['teams']): raise ValueError('team set mismatch')
+    if not f.index.is_unique or len(public['teams'])!=len(f) or set(f.index)!=set(t['team'] for t in public['teams']): raise ValueError('team set mismatch')
     for t in public['teams']:
         for dest,src in [('win','win_probability'),('seed','seed_probability'),('first_day_win','first_day_win_probability'),('second_day_win','second_day_win_probability'),('expected_rank','expected_rank'),('mean_sec','mean_sec'),('p5_sec','p5_sec'),('p50_sec','p50_sec'),('p95_sec','p95_sec')]:
             if abs(t[dest]-f.loc[t['team'],src])>(0.051 if dest.endswith('_sec') else 0.00000051): raise ValueError('forecast value mismatch: '+dest)
         if not np.allclose(t['rank_distribution'],ranks.loc[t['team']],atol=0.00000051,rtol=0): raise ValueError('rank distribution mismatch')
-    p=pd.read_csv(profiles); p['identity']=person_key(p); p=p.set_index('identity',verify_integrity=True)
+    p=pd.read_csv(profiles)
+    if not p.year.eq(2027).all() or not p.grade.between(1,4).all(): raise ValueError('invalid profile year or grade')
+    p['identity']=person_key(p); p=p.set_index('identity',verify_integrity=True)
     prob=pd.read_csv(run/'lineup_probabilities.csv').set_index('identity',verify_integrity=True)
     if set(prob.index)!=set(p.index) or len(p)!=meta['candidate_count']: raise ValueError('candidate mismatch')
     c=pd.read_csv(run/'corrections.csv').query('year == 2027').copy()
@@ -91,7 +95,7 @@ def export(run, profiles, processed, forecast):
         d=c[c.identity==ident].sort_values('section'); legs=[]
         for v in d.itertuples():
             legs.append({'section':int(v.section),'predicted_sec':float(v.predicted_sec),'rank':int(v.rank),'probability':float(row[f'leg_{v.section}']),**{k:float(getattr(v,k)) for k in ['base_sec','individual_sec','team_sec','annual_sec']}})
-        if not all(0<=v['probability']<=1 for v in legs) or not math.isclose(sum(v['probability'] for v in legs),float(row.start_probability),abs_tol=1e-9): raise ValueError('invalid marginal')
+        if not 0<=row.start_probability<=1+1e-12 or not all(0<=v['probability']<=1+1e-12 for v in legs) or not math.isclose(sum(v['probability'] for v in legs),float(row.start_probability),abs_tol=1e-9): raise ValueError('invalid marginal')
         players.append({'id':pid,'team_id':tid,'name':str(row['name']),'grade':int(profile.grade),'start_probability':float(row.start_probability),'legs':legs,'pb':{k:number(profile['pb_'+k]) for k in ['5000_sec','10000_sec','half_sec']},'history':hist.get(ident,[])})
     by_id={x['id']:x for x in players}
     if len(by_id)!=len(players): raise ValueError('duplicate public ID')
