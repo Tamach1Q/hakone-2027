@@ -15,18 +15,20 @@ from .gibbs import Gibbs, fit, optimal
 LEGS = np.arange(10)
 
 
-def evaluate(groups):
+def evaluate(groups, models=None, features=None):
+    models = MODELS if models is None else models
+    features = FEATURES if features is None else features
     rows, coefficients = [], []
     for year in range(2023, 2027):
         train = [g for g in groups if g.year < year]
         test = [g for g in groups if g.year == year]
-        betas = {m: fit(train, k) for m, k in MODELS.items()}
+        betas = {m: fit(train, k) for m, k in models.items()}
         for model, beta in betas.items():
             coefficients.extend({"year": year, "model": model, "feature": name, "beta": val}
-                                for name, val in zip(FEATURES, beta))
+                                for name, val in zip(features, beta))
         for g in test:
-            for m in ["L0", *MODELS]:
-                u = -g.times if m == "L0" else g.features[:, :, :MODELS[m]] @ betas[m]
+            for m in ["L0", *models]:
+                u = -g.times if m == "L0" else g.features[:, :, :models[m]] @ betas[m]
                 order = optimal(u)
                 if m == "L0":
                     p = np.zeros_like(g.times)
@@ -76,7 +78,7 @@ def simulate(groups, beta, model, raw, window, count, seed):
     first, second = np.empty_like(total), np.empty_like(total)
     probability, orders = [], []
     for j, g in enumerate(groups):
-        u = g.features[:, :, :MODELS[model]] @ beta
+        u = g.features[:, :, :len(beta)] @ beta
         dist = Gibbs(u)
         p = dist.marginals()[0]
         order = optimal(u)
