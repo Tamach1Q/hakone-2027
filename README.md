@@ -41,7 +41,7 @@ uv run hakone-app            # http://localhost:8501 が開く
 
 新規実行時に入力資料の基準日が確認できていれば `--data-as-of YYYY-MM-DD` を追加する。基準日が不明な既存出力は「未記録」と表示し、生成日時で代用しない。年度別検証は評価チーム数で加重平均し、実オーダー既知の条件付き評価と配置込み評価を区別する。
 
-## 公開サイト（GitHub Pages）
+## 公開サイト（Cloudflare Workers）
 
 一般公開用の静的サイトは `web/`（React + TypeScript + Vite + Tailwind CSS + ECharts）。
 シミュレーションはローカルで実行し、**大学単位の集計だけ**を JSON に書き出して公開する。
@@ -55,9 +55,17 @@ Streamlit のダッシュボードは開発者向けの分析ツールとして�
 # 1. 最新の区間配置シミュレーション結果（outputs/ 以下）から公開用 JSON を作る
 uv run python scripts/export_web.py                      # 版を指定: --run outputs/runs/v0.4/lineup
 # 2. ローカルで確認
-cd web && npm ci && npm run dev                          # http://localhost:5173/hakone-2027/
-# 3. web/public/data/forecast.json をコミットして main に push → GitHub Actions がデプロイ
+cd web && npm ci && npm run dev                          # http://localhost:5173/
+# 3. web/public/data/forecast.json をコミットして main に push → GitHub Actions が Cloudflare にデプロイ
 ```
 
-初回のみ GitHub の Settings → Pages → Build and deployment → Source を「GitHub Actions」にする。
-公開URL: https://tamach1q.github.io/hakone-2027/ （大学を指定して共有: `?team=中央大学`）
+ホスティングは Cloudflare Workers の静的アセット（`web/wrangler.jsonc`）。Workerスクリプトは持たないので配信は無料・無制限。
+PR ではビルドのみ、main への push でデプロイする（`.github/workflows/web.yml`）。
+
+初回のみ、リポジトリの Settings → Secrets and variables → Actions に次の2つを登録する。
+
+- `CLOUDFLARE_API_TOKEN`：Cloudflare ダッシュボードの API トークン作成で「Edit Cloudflare Workers」テンプレートから作成
+- `CLOUDFLARE_ACCOUNT_ID`：Cloudflare ダッシュボードのアカウントID
+
+手元から直接デプロイする場合は `cd web && npx wrangler login && npm run deploy`。
+公開URL: `https://hakone-2027.<アカウントのサブドメイン>.workers.dev`（大学を指定して共有: `?team=中央大学`）
