@@ -106,69 +106,90 @@ def page_forecast(runs, version, variant):
     f = table(run, "team_forecast", variant).sort_values("expected_rank").reset_index(drop=True)
     run_context(run, variant)
     st.subheader("優勝候補 TOP 3")
-    cols = st.columns(3)
-    for col, (_, r) in zip(cols, f.nlargest(3, "win_probability").iterrows()):
-        col.metric(r.team, f"{r.win_probability:.1%}")
-        col.caption(f"総合優勝確率｜期待順位 {r.expected_rank:.1f}位")
+    for col, (_, r) in zip(st.columns(3), f.nlargest(3, "win_probability").iterrows()):
+        with col:
+            with st.container(border=True):
+                st.metric(r.team, f"{r.win_probability:.2%}")
+                st.caption(f"総合優勝確率 · 期待順位 {r.expected_rank:.2f}位")
+                st.caption(f"シード確率 {r.seed_probability:.1%}")
 
-    st.subheader("全大学の確率")
-    metrics = {"win_probability": "総合優勝", "first_day_win_probability": "往路優勝",
-               "second_day_win_probability": "復路優勝", "seed_probability": "シード権"}
-    metric = st.radio("表示指標", list(metrics), format_func=metrics.get, horizontal=True)
-    chart = alt.Chart(f).mark_bar(cornerRadiusEnd=3).encode(
-        x=alt.X(f"{metric}:Q", title=metrics[metric] + "確率",
-                axis=alt.Axis(format="%"), scale=alt.Scale(domain=[0, 1])),
-        y=alt.Y("team:N", sort="-x", title=None),
-        color=alt.value("#276678"),
-        tooltip=[alt.Tooltip("team", title="大学"),
-                 alt.Tooltip("win_probability", title="優勝", format=".1%"),
-                 alt.Tooltip("first_day_win_probability", title="往路優勝", format=".1%"),
-                 alt.Tooltip("second_day_win_probability", title="復路優勝", format=".1%"),
-                 alt.Tooltip("seed_probability", title="シード権", format=".1%")],
-    ).properties(height=26 * len(f))
-    st.altair_chart(chart, use_container_width=True)
+    tab_prob, tab_rank, tab_time, tab_table = st.tabs(
+        ["優勝・シード確率", "順位分布", "総合タイム", "全大学一覧・CSV"])
+    with tab_prob:
+        metrics = {"win_probability": "総合優勝", "first_day_win_probability": "往路優勝",
+                   "second_day_win_probability": "復路優勝", "seed_probability": "シード権"}
+        metric = st.radio("表示指標", list(metrics), format_func=metrics.get, horizontal=True)
+        chart = alt.Chart(f).mark_bar(cornerRadiusEnd=3, color="#276678").encode(
+            x=alt.X(f"{metric}:Q", title=metrics[metric] + "確率",
+                    axis=alt.Axis(format="%"), scale=alt.Scale(zero=True)),
+            y=alt.Y("team:N", sort="-x", title=None),
+            tooltip=[alt.Tooltip("team", title="大学"),
+                     alt.Tooltip("win_probability", title="優勝", format=".3%"),
+                     alt.Tooltip("first_day_win_probability", title="往路優勝", format=".3%"),
+                     alt.Tooltip("second_day_win_probability", title="復路優勝", format=".3%"),
+                     alt.Tooltip("seed_probability", title="シード権", format=".2%")],
+        ).properties(height=25 * len(f))
+        st.altair_chart(chart, use_container_width=True)
+        st.caption("選択した指標の降順。各バーにカーソルを合わせると詳細な確率が表示されます。")
 
-    view = pd.DataFrame({
-        "大学": f.team,
-        "優勝": f.win_probability, "往路優勝": f.first_day_win_probability,
-        "復路優勝": f.second_day_win_probability, "シード権(10位以内)": f.seed_probability,
-        "期待順位": f.expected_rank.round(1),
-        "予想タイム(中央値)": f.p50_sec.map(fmt_time),
-        "90%の範囲": f.p5_sec.map(fmt_time) + " 〜 " + f.p95_sec.map(fmt_time),
-    })
-    st.dataframe(view, hide_index=True, use_container_width=True, column_config={
-        c: PCT(c, format="percent", min_value=0, max_value=1)
-        for c in ["優勝", "往路優勝", "復路優勝", "シード権(10位以内)"]})
+    with tab_rank:
+        if variant_has(run, "rank_distribution", variant):
+            d = table(run, "rank_distribution", variant)
+            order = team_order(f)
+            base = alt.Chart(d).encode(
+                x=alt.X("rank:O", title="総合順位", sort=list(range(1, len(f) + 1)),
+                        axis=alt.Axis(labelAngle=0)),
+                y=alt.Y("team:N", sort=order, title=None))
+            heat = base.mark_rect().encode(
+                color=alt.Color("probability:Q", title="確率",
+                                scale=alt.Scale(scheme="blues", domain=[0, 1], type="sqrt"),
+                                legend=alt.Legend(format="%")),
+                tooltip=[alt.Tooltip("team", title="大学"), alt.Tooltip("rank", title="順位"),
+                         alt.Tooltip("probability", title="確率", format=".3%")])
+            text = base.mark_text(fontSize=10).encode(
+                text=alt.Text("probability:Q", format=".0%"),
+                color=alt.condition(alt.datum.probability > 0.40, alt.value("white"), alt.value("#333")),
+            ).transform_filter(alt.datum.probability >= 0.05)
+            st.altair_chart((heat + text).properties(height=25 * len(order)), use_container_width=True)
+            st.caption("期待順位順。1〜10位の合計がシード確率。色は平方根尺度、5%未満もツールチップで確認できます。")
+        else:
+            st.info("この実験では順位分布が保存されていません。")
 
-    st.download_button("総合予想 CSV", f.to_csv(index=False).encode("utf-8-sig"),
-                       file_name="team_forecast.csv", mime="text/csv")
-    st.subheader("総合タイムの90%予測区間")
-    times = f.assign(p5_min=f.p5_sec / 60, p50_min=f.p50_sec / 60, p95_min=f.p95_sec / 60)
-    order = team_order(f)
-    axis = alt.Chart(times).encode(y=alt.Y("team:N", sort=order, title=None))
-    interval = axis.mark_rule(strokeWidth=5, color="#8fb3bc").encode(
-        x=alt.X("p5_min:Q", title="総合タイム（分）", scale=alt.Scale(zero=False)),
-        x2="p95_min:Q")
-    midpoint = axis.mark_circle(size=65, color="#153d54").encode(
-        x="p50_min:Q", tooltip=["team", alt.Tooltip("p50_min:Q", title="中央値（分）", format=".2f")])
-    st.altair_chart((interval + midpoint).properties(height=24 * len(f)), use_container_width=True)
-    st.caption("線は5〜95パーセンタイル、点は中央値。予測区間であり、確率推定値の信頼区間ではありません。")
-    if variant_has(run, "rank_distribution", variant):
-        st.subheader("順位の分布")
-        d = table(run, "rank_distribution", variant)
-        order = team_order(f)
-        base = alt.Chart(d).encode(
-            x=alt.X("rank:O", title="総合順位", axis=alt.Axis(labelAngle=0)), y=alt.Y("team:N", sort=order, title=None))
-        heat = base.mark_rect().encode(
-            color=alt.Color("probability:Q", title="確率", scale=alt.Scale(scheme="blues", domain=[0, 1], type="sqrt"),
-                            legend=alt.Legend(format="%")),
-            tooltip=[alt.Tooltip("team", title="大学"), alt.Tooltip("rank", title="順位"),
-                     alt.Tooltip("probability", title="確率", format=".1%")])
-        text = base.mark_text(fontSize=10).encode(
-            text=alt.Text("probability:Q", format=".0%"),
-            color=alt.condition(alt.datum.probability > 0.40, alt.value("white"), alt.value("#333")),
-        ).transform_filter(alt.datum.probability >= 0.05)
-        st.altair_chart((heat + text).properties(height=24 * len(order)), use_container_width=True)
+    with tab_time:
+        st.subheader("総合タイムの90%予測区間")
+        times = f.assign(p5_min=f.p5_sec / 60, p50_min=f.p50_sec / 60, p95_min=f.p95_sec / 60,
+                         p5_time=f.p5_sec.map(fmt_time), p50_time=f.p50_sec.map(fmt_time),
+                         p95_time=f.p95_sec.map(fmt_time))
+        order = times.sort_values("p50_sec").team.tolist()
+        axis = alt.Chart(times).encode(y=alt.Y("team:N", sort=order, title=None))
+        tooltip = [alt.Tooltip("team", title="大学"), alt.Tooltip("p5_time:N", title="5%"),
+                   alt.Tooltip("p50_time:N", title="中央値"), alt.Tooltip("p95_time:N", title="95%")]
+        interval = axis.mark_rule(strokeWidth=5, color="#8fb3bc").encode(
+            x=alt.X("p5_min:Q", title="総合タイム（分）", scale=alt.Scale(zero=False)),
+            x2="p95_min:Q", tooltip=tooltip)
+        midpoint = axis.mark_circle(size=65, color="#153d54").encode(
+            x="p50_min:Q", tooltip=tooltip)
+        st.altair_chart((interval + midpoint).properties(height=25 * len(f)), use_container_width=True)
+        st.caption("線は5〜95パーセンタイル、点は中央値。モデル上の予測区間であり、確率推定値の信頼区間ではありません。")
+
+    with tab_table:
+        view = pd.DataFrame({
+            "大学": f.team,
+            "優勝": f.win_probability, "往路優勝": f.first_day_win_probability,
+            "復路優勝": f.second_day_win_probability, "シード権(10位以内)": f.seed_probability,
+            "期待順位": f.expected_rank.round(2),
+            "平均タイム": f.mean_sec.map(fmt_time),
+            "予想タイム(中央値)": f.p50_sec.map(fmt_time),
+            "90%の範囲": f.p5_sec.map(fmt_time) + " 〜 " + f.p95_sec.map(fmt_time),
+        })
+        st.dataframe(view, hide_index=True, use_container_width=True,
+                     height=min(760, 37 * len(view) + 39), column_config={
+                         key: PCT(key, format="percent", min_value=0, max_value=1)
+                         for key in ["優勝", "往路優勝", "復路優勝", "シード権(10位以内)"]})
+        st.caption("初期表示は期待順位順。列見出しから並べ替えられます。")
+        st.download_button("総合予想 CSV を保存", f.to_csv(index=False).encode("utf-8-sig"),
+                           file_name="team_forecast.csv", mime="text/csv")
+
 
 
 def page_lineup(runs, version, variant):
@@ -396,7 +417,7 @@ def page_accuracy(runs, version, variant):
 
 
 def page_compare(runs):
-    st.header("バージョン比較")
+    st.header("バージョン・起用モデル比較")
     kind = st.radio("比較対象", ["lineup", "model"], horizontal=True, format_func=KIND_LABELS.get)
     versions = list(dict.fromkeys(r.version for r in runs if r.kind == kind))
     if not versions or (len(versions) < 2 and not any(
@@ -462,6 +483,9 @@ def page_compare(runs):
             view[f"{label} 差"] = (part.mae_sec_b - part.mae_sec_a).round(1)
         st.caption("区間あたりの平均絶対誤差（秒）。差がマイナスなら比較先の方が正確。")
         st.dataframe(view, use_container_width=True)
+    if ra.path == rb.path and kind == "lineup":
+        st.caption("同じ版の起用モデル間では選手のタイム予測は共通です。")
+        return
     st.subheader("選手の予測タイムを比べる")
     pa, stage_a = player_forecast(ra)
     pb, stage_b = player_forecast(rb)
