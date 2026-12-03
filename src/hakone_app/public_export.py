@@ -35,7 +35,6 @@ VALIDATION_FIELDS = ["year", "model", "teams", "runners_hit", "legs_hit", "mount
                      "team_mae_sec", "spearman"]
 RUN_FIELDS = ["model", "simulations", "seed", "candidate_count", "data_as_of",
               "annual_correction_sec"]
-FORBIDDEN_KEYS = {"name", "identity", "runner", "player", "section"}
 BASELINE_MODEL = "L0"
 
 
@@ -166,17 +165,42 @@ def build_public_data(run: Run, variant: str = "") -> dict:
 
 
 def assert_public(data) -> None:
-    """Fail loudly if anything shaped like runner-level data slipped in."""
-    def walk(node, path):
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if key in FORBIDDEN_KEYS:
-                    raise ExportError(f"公開データに禁止キー {path}.{key} が含まれています")
-                walk(value, f"{path}.{key}")
-        elif isinstance(node, list):
-            for i, value in enumerate(node):
-                walk(value, f"{path}[{i}]")
-    walk(data, "$")
+    """Reject unknown fields at every level of the aggregate-only schema."""
+    def keys(node, required, optional=()):
+        if not isinstance(node, dict) or not set(required) <= set(node) <= set(required) | set(optional):
+            raise ExportError("公開データの許可リスト外のキー、または必須キー不足")
+    def scalar(v):
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (str, int, float))):
+            raise ExportError("公開データに不正なネスト")
+        if isinstance(v, float) and not math.isfinite(v):
+            raise ExportError("公開データに非有限数")
+    keys(data, ["schema", "run", "teams", "validation", "baseline_model"], ["explorer"])
+    scalar(data["schema"])
+    scalar(data["baseline_model"])
+    keys(data["run"], [*RUN_FIELDS, "version"])
+    for v in data["run"].values():
+        scalar(v)
+    for team in data["teams"]:
+        keys(team, [*TEAM_FIELDS.values(), "rank_distribution"])
+        for k, v in team.items():
+            if k == "rank_distribution":
+                for p in v:
+                    scalar(p)
+            else:
+                scalar(v)
+    for row in data["validation"]:
+        keys(row, ["year", "model"], VALIDATION_FIELDS)
+        for v in row.values():
+            scalar(v)
+    if "explorer" in data:
+        e = data["explorer"]
+        keys(e, ["file", "races", "legs", "teams", "base_sec", "dtype"])
+        for k, v in e.items():
+            if k in ("teams", "base_sec"):
+                for x in v:
+                    scalar(x)
+            else:
+                scalar(v)
 
 
 def write_public_data(data: dict, output: Path, run: Run | None = None) -> None:
