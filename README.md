@@ -56,16 +56,13 @@ Streamlit のダッシュボードは開発者向けの分析ツールとして�
 uv run python scripts/export_web.py                      # 版を指定: --run outputs/runs/v0.4/lineup
 # 2. ローカルで確認
 cd web && npm ci && npm run dev                          # http://localhost:5173/
-# 3. web/public/data/forecast.json をコミットして main に push → GitHub Actions が Cloudflare にデプロイ
+# 3. web/public/data/forecast.json をコミットして push → Cloudflare が自動でビルド・デプロイ
 ```
 
 ホスティングは Cloudflare Workers の静的アセット（`web/wrangler.jsonc`）。Workerスクリプトは持たないので配信は無料・無制限。
-PR ではビルドのみ、main への push でデプロイする（`.github/workflows/web.yml`）。
-
-初回のみ、リポジトリの Settings → Secrets and variables → Actions に次の2つを登録する。
-
-- `CLOUDFLARE_API_TOKEN`：Cloudflare ダッシュボードの API トークン作成で「Edit Cloudflare Workers」テンプレートから作成
-- `CLOUDFLARE_ACCOUNT_ID`：Cloudflare ダッシュボードのアカウントID
+デプロイは Cloudflare Workers Builds（GitHub連携）が行う。設定：ルートディレクトリ `/web`、ビルドコマンド `npm ci && npm run build`、
+デプロイコマンド `npx wrangler deploy`、本番ブランチ `feature/web`（#5 をマージしたら `main` に変更する）。
+`.github/workflows/web.yml` は PR・push でビルドが通るかの確認だけを行う（APIトークン不要）。
 
 手元から直接デプロイする場合は `cd web && npx wrangler login && npm run deploy`。
-公開URL: `https://hakone-2027.<アカウントのサブドメイン>.workers.dev`（大学を指定して共有: `?team=中央大学`）
+公開URL: https://hakone-2027.tamach1q.workers.dev/（大学を指定して共有: `?team=中央大学`）
